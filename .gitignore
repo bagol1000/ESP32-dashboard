@@ -1,0 +1,33 @@
+# Credentials
+secrets.h
+
+# Board-specific files (not portable — depends on exact Waveshare wiring)
+user_config.h
+lvgl_port.h
+lvgl_port.c
+lcd_bl_pwm_bsp.h
+lcd_bl_pwm_bsp.c
+
+# Vendor / BSP code (ST7701 driver, IO expander — not authored here)
+src/
+
+# Generated font binary
+my_font.c
+
+# Internal project notes
+CLAUDE.md
+PROMPT_BUILD_FROM_SCRATCH.md
+
+# Claude Code settings
+.claude/
+
+# IDE
+.vscode/
+*.swp
+*.swo
+*~
+
+# Arduino build artifacts
+*.elf
+*.bin
+*.hex
