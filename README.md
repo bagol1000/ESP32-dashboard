@@ -1,79 +1,89 @@
 # ESP32-S3 Financial Dashboard
 
-A real-time financial dashboard running on an ESP32-S3 with a 3.16" portrait LCD. Displays stock quotes, crypto prices, macro indicators, an economic calendar, and intraday charts — all fetched live over WiFi.
+A real-time financial dashboard running on an ESP32-S3 with a 3.16" LCD, shown in **landscape (820 × 320)**.
+Displays stock and crypto prices with sparklines, 5-minute **candlestick charts**, macro indicators,
+an economic calendar and NASDAQ movers — all fetched live over WiFi.
 
 ## Hardware
 
 | Component | Spec |
 |---|---|
-| MCU | ESP32-S3 |
-| Display | Waveshare ST7701 3.16" RGB |
-| Resolution | 320 × 820 px (portrait) |
-| UI library | LVGL v8 |
+| MCU | ESP32-S3 (16 MB flash, 8 MB OPI PSRAM) |
+| Display | Waveshare ST7701 3.16" RGB, physically 320 × 820 portrait |
+| UI | LVGL v8.3, rendered as 820 × 320 landscape and rotated in software |
 
 ## Screens
 
-| # | Screen | Data source |
-|---|---|---|
-| 1 | **Watchlist** | BTC (Binance) + user-selected stocks (Finnhub) |
-| 2 | **Macro** | VIX (Yahoo Finance) + Crypto Fear & Greed (alternative.me) |
-| 3 | **Economic Calendar** | US high-impact events (Finnhub) |
-| 4 | **NASDAQ Movers** | Top 3 gainers / losers from a 50-stock pool (Finnhub) |
-| 5 | **Intraday Chart** | 5-min OHLC line chart (Yahoo Finance) |
+| # | Screen | Content | Data source |
+|---|---|---|---|
+| 1 | **Watchlist** | 4×2 tiles: price, change %, intraday sparkline | Binance (BTC), Finnhub (stocks), candles below |
+| 2 | **Macro** | VIX with zone bar, crypto Fear & Greed half gauge | Yahoo Finance, alternative.me |
+| 3 | **Economic Calendar** | Time / event / prev / est / act table | Finnhub |
+| 4 | **NASDAQ Movers** | Top 3 gainers / losers with bars | Finnhub (50-stock pool) |
+| 5 | **Candles** | 5-min candles + volume, OHLC panel; cycles through all 8 watchlist tickers (5 s each) | Binance klines (BTC), Yahoo chart (stocks) |
 
-Screens rotate automatically every 15 seconds (configurable). The calendar screen is skipped if no events are scheduled for the current day.
+Screens fade every 15 s (the candle screen stays until every ticker was shown). The calendar is skipped
+quickly when there are no events.
+
+Style: pure black background, Montserrat Light numbers with dimmed cents, letter-spaced caps labels,
+hairline dividers, neon green `#00E07A` / red `#FF4757`.
 
 ## Architecture
 
 ```
-Core 0:  task_data   — fetches prices, macro, calendar, chart every 60s / 1h / 2min / 60s
-         task_wifi   — monitors WiFi, reconnects, reports status
-Core 1:  LVGL port   — calls lv_timer_handler() at priority 5
-         ui_consumer — drains data queue, updates widgets under LVGL lock
+Core 0:  task_data   — prices 60 s, stocks burst (Finnhub, 1.1 s spacing), candles every 2 min
+                       (fetched inside the Finnhub gaps), macro 1 h, calendar 2 min
+         task_wifi   — monitors WiFi, reconnects
+Core 1:  LVGL port   — lv_timer_handler(); flush rotates 820x320 -> 320x820 into the back
+                       panel framebuffer and swaps on VSYNC (double buffered, no flicker)
+         ui_consumer — drains the data queue, updates widgets, rotates screens, logs [PERF]
 ```
 
-Data flows from network tasks → FreeRTOS queue → UI consumer → LVGL widgets. The LVGL lock (`example_lvgl_lock` / `example_lvgl_unlock`) guards all widget access.
-
-## APIs used
-
-All free, no paid tier required:
-
-- [Binance](https://api.binance.com) — crypto prices (no key needed)
-- [Finnhub](https://finnhub.io) — stock quotes + economic calendar (free key, 60 req/min)
-- [Yahoo Finance](https://finance.yahoo.com) — VIX + intraday chart (unofficial, no key)
-- [alternative.me](https://alternative.me/crypto/fear-and-greed-index/) — Crypto Fear & Greed Index
+Key files: `widget_candles.*` (custom-draw candlestick chart), `widget_sparkline.*` (canvas sparkline),
+`fetch_candles.*` (OHLCV fetch + mutex-guarded cache), `ui_common.*` (header, navigation, helpers),
+`ui_theme.h` (fonts), `display_config.h` (resolution + rotation).
 
 ## Setup
 
-1. Copy `secrets.h.example` → `secrets.h` and fill in your credentials:
+1. Copy `secrets.h.example` → `secrets.h` and fill in WiFi + `FINNHUB_API_KEY` (free at finnhub.io).
+2. Board-specific files from the Waveshare package must be present: `user_config.h`, `lvgl_port.h`,
+   `lvgl_port.c` (landscape version — the original is in `backup/`), `lcd_bl_pwm_bsp.*`, `src/`.
+3. LVGL 8.3.11 + ArduinoJson 7 in the Arduino libraries folder. In `libraries/lv_conf.h` the LVGL
+   memory pool must be in PSRAM:
+   ```c
+   #define LV_MEM_SIZE (256U * 1024U)
+   #define LV_MEM_POOL_INCLUDE <esp32-hal-psram.h>
+   #define LV_MEM_POOL_ALLOC   ps_malloc
+   ```
+4. Arduino IDE → Tools: **ESP32S3 Dev Module**, USB CDC On Boot **Enabled**, Flash Mode **QIO 80MHz**,
+   Flash Size **16MB**, Partition Scheme **Huge APP (3MB No OTA/1MB SPIFFS)**, PSRAM **OPI PSRAM**.
+   Upload.
 
-```cpp
-#define WIFI_SSID       "your_network"
-#define WIFI_PASSWORD   "your_password"
-#define FINNHUB_API_KEY "your_key"      // free at finnhub.io
+### Options (`config.h`, `display_config.h`)
+
+- `DISPLAY_ROTATION` 90 / 270 — flip if the image is upside down for your mounting.
+- `USER_WL` / `USER_WL_STOCKS` — watchlist tickers (also the candle screen tickers).
+- `CHART_TICKER_DWELL_MS`, `FETCH_CANDLES_MS`, `CANDLE_MAX` — candle screen timing / depth.
+
+### Fonts
+
+`font_*.c` are generated from Montserrat (SIL OFL) by `tools/gen_fonts.py` (Python + Pillow):
+
+```
+python -I tools/gen_fonts.py <folder with Montserrat-Regular.ttf and Montserrat-Light.ttf>
 ```
 
-2. In `config.h`, adjust the watchlist and chart ticker:
+`font_light_*` contain only ` 0123456789.,%+-$` — don't use them for letters.
 
-```cpp
-#define CHART_TICKER "AAPL"   // intraday chart symbol
+### Tests
 
-static const char USER_WL[USER_WL_COUNT][8] = {
-    "BTC", "AMD", "MELI", "META", "AMZN", "TEM", "NVO", "NOW"
-};
-```
+`node tests/host/math.test.mjs` checks the rotation mapping and price→pixel scaling used on the device.
 
-3. Compile and flash with Arduino IDE (ESP32 board package required, LVGL v8, ArduinoJson).
+## Serial log
 
-> **Note:** `user_config.h`, `lvgl_port.*`, `lcd_bl_pwm_bsp.*`, and `src/` are board-specific files not included in this repo. They ship with the Waveshare ESP32-S3-LCD-3.16 example package.
-
-## Planned
-
-- **Mobile app** — companion app (Android/iOS) for managing which stocks, crypto, and indices appear on the board. The device will pull its watchlist configuration from the app, removing the need to recompile firmware to change what is displayed.
-- Sparkline mini-charts per asset (24h history)
-- Commodities: Gold, Silver
-- Indices: S&P 500, NASDAQ Composite
+Every 10 s: `[PERF] fps=… avg_frame=…ms | … heap=…KB psram=…KB`. Candle fetches log
+`[Candles] BTC 64 candles, last=…`.
 
 ## License
 
-Personal / educational project. Not affiliated with any data provider.
+Personal / educational project. Not affiliated with any data provider. Montserrat font: SIL Open Font License 1.1.
