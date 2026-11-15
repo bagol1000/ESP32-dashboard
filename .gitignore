@@ -31,3 +31,6 @@ PROMPT_BUILD_FROM_SCRATCH.md
 *.elf
 *.bin
 *.hex
+
+# Local backups of untracked/board files
+backup/
