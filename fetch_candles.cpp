@@ -51,10 +51,11 @@ static void commit_series(int idx, int n) {
     strncpy(cs.symbol, USER_WL[idx], sizeof(cs.symbol) - 1);
     int start = n > CANDLE_MAX ? n - CANDLE_MAX : 0;
     cs.count = n - start;
-    for (int i = 0; i < cs.count; i++) cs.k[i] = s_tmp[start + i];
-    cs.t_first = s_tmp_t[start];
-    cs.t_last  = s_tmp_t[n - 1];
-    cs.valid   = cs.count >= 2;
+    for (int i = 0; i < cs.count; i++) {
+        cs.k[i] = s_tmp[start + i];
+        cs.t[i] = s_tmp_t[start + i];
+    }
+    cs.valid = cs.count >= 2;
 
     time_t now = time(NULL);
     if (now > 1700000000) {
@@ -73,6 +74,7 @@ static void commit_series(int idx, int n) {
 static bool http_get(HTTPClient& http, WiFiClientSecure& cli, const char* url, bool yahoo) {
     cli.setInsecure();
     http.setTimeout(HTTP_TIMEOUT_MS);
+    http.useHTTP10(true);   // getStream() is the raw socket: avoid chunked encoding + keep-alive leftovers
     if (!http.begin(cli, url)) return false;
     if (yahoo) http.addHeader("User-Agent", "ESP32-Dashboard/1.0");
     int code = http.GET();

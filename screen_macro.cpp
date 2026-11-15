@@ -74,7 +74,7 @@ lv_obj_t* screen_macro_create() {
     t = ui_caps_label(cont, "FEAR & GREED \xC2\xB7 CRYPTO", COL_LABEL);
     lv_obj_set_pos(t, HALF + PX, 20);
 
-    const lv_coord_t cx = HALF + HALF / 2, cy = 168, r = 112;
+    const lv_coord_t cx = HALF + HALF / 2, cy = 166, r = 110;   // meter box ends at 276 < CONTENT_H
     s_fg_meter = lv_meter_create(cont);
     lv_obj_remove_style_all(s_fg_meter);
     lv_obj_set_size(s_fg_meter, 2 * r, 2 * r);

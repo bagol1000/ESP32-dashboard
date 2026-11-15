@@ -54,7 +54,7 @@ so rotation is done in our own flush callback:
   *back* panel framebuffer using 32×32 tiles (cache-friendly), then
   `esp_lcd_panel_draw_bitmap(panel, 0, 0, 320, 820, back_fb)` which switches scan-out to it at frame
   boundary, wait for `on_bounce_frame_finish`, toggle back/front, `lv_disp_flush_ready`.
-  Semaphore is drained (`xSemaphoreTake(..., 0)`) before the swap to avoid a stale give.
+  The wait uses an ISR frame counter read *after* the swap call (a racing frame end costs one extra frame, never an early return), with a 200 ms timeout + warning.
 - Rotation direction is a compile-time switch `DISPLAY_ROTATION` (90 or 270) in `config.h`:
   - 90: `px = 319 - y`, `py = x`
   - 270: `px = y`, `py = 819 - x`
@@ -121,7 +121,7 @@ Ticker cycling: while the chart screen is active the ticker advances every `CHAR
 ## Data
 
 - New `struct Candle { float o, h, l, c, v; }` and
-  `struct CandleSeries { char symbol[12]; Candle k[CANDLE_MAX]; uint32_t t_first, t_last; int count;
+  `struct CandleSeries { char symbol[12]; Candle k[CANDLE_MAX]; uint32_t t[CANDLE_MAX]; int count;
   bool valid; char updated[6]; }`, `CANDLE_MAX = 64`.
 - `fetch_candles.{h,cpp}` replaces `fetch_chart.{h,cpp}`. Cache: `CandleSeries s_series[USER_WL_COUNT]`
   guarded by a FreeRTOS mutex; `get_cached_candles(idx, out)` copies under the mutex.

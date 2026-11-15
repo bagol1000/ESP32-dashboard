@@ -79,13 +79,19 @@ static void task_data(void* p) {
             for (int i = 0; i < NASDAQ_POOL_COUNT; i++) {
                 pace_finnhub();
                 AssetData d;
-                if (fetch_stock(NASDAQ_POOL[i], d) == FETCH_OK) {
+                FetchResult fr = fetch_stock(NASDAQ_POOL[i], d);
+                s_t_finnhub = millis();   // spacing counts from the end of the request
+                if (fr == FETCH_OK) {
                     DataMessage m;
                     m.type = MSG_STOCK;
                     m.payload.asset = d;
                     task_manager_send(m, 50);
                 }
             }
+            // next burst is timed from the end of this one, so bursts never run back-to-back
+            s_t_stock = millis();
+            // catch up on every candle series that became due during the burst
+            for (int n = 0; n < USER_WL_COUNT && run_due_candles(); n++) {}
             if (DBG) Serial.printf("[TaskData] Stock burst done, heap=%dKB\n", ESP.getFreeHeap() / 1024);
         }
 
@@ -105,7 +111,9 @@ static void task_data(void* p) {
             CalendarEvent ev[MAX_CAL_EVENTS];
             int cnt = 0;
             pace_finnhub();   // calendar is a Finnhub endpoint too
-            if (fetch_calendar_events(ev, MAX_CAL_EVENTS, &cnt) == FETCH_OK) {
+            FetchResult cr = fetch_calendar_events(ev, MAX_CAL_EVENTS, &cnt);
+            s_t_finnhub = millis();
+            if (cr == FETCH_OK) {
                 s_t_calendar = now;
                 DataMessage m;
                 m.type = MSG_CALENDAR;

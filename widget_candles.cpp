@@ -70,6 +70,7 @@ static void text(lv_draw_ctx_t* ctx, const char* t, lv_coord_t x1, lv_coord_t y1
     d.font = FONT_LABEL;
     d.color = lv_color_hex(col);
     d.align = align;
+    d.flag = LV_TEXT_FLAG_EXPAND;   // never wrap (',' is a break char)
     lv_area_t a = {x1, y1, x2, (lv_coord_t)(y1 + FONT_LABEL->line_height)};
     lv_draw_label(ctx, &d, &a, t, NULL);
 }
@@ -154,12 +155,12 @@ static void draw_cb(lv_event_t* e) {
     fmt_axis(buf, sizeof(buf), last, big);
     text(ctx, buf, x0 + plot_w + 3, ly - 7, x0 + W - 1, COL_BG, LV_TEXT_ALIGN_CENTER);
 
-    // Time labels (local time), assuming evenly spaced candles between t_first and t_last
-    if (s.t_last > s.t_first && s.t_first > 1700000000UL) {
+    // Time labels (local time) under 4 candles, from each candle's own timestamp
+    if (s.t[0] > 1700000000UL) {
         const lv_coord_t ty = y0 + H - TIME_H + 2;
         const int idx[4] = {0, s.count / 3, (2 * s.count) / 3, s.count - 1};
         for (int j = 0; j < 4; j++) {
-            time_t t = (time_t)(s.t_first + (uint64_t)(s.t_last - s.t_first) * idx[j] / (s.count - 1));
+            time_t t = (time_t)s.t[idx[j]];
             struct tm tmv;
             localtime_r(&t, &tmv);
             snprintf(buf, sizeof(buf), "%02d:%02d", tmv.tm_hour, tmv.tm_min);

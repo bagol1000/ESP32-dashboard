@@ -137,8 +137,7 @@ struct CandleSeries {
     char     symbol[12];        // display symbol, e.g. "BTC", "AMD"
     Candle   k[CANDLE_MAX];     // oldest first
     int      count;
-    uint32_t t_first;           // unix time of first candle open
-    uint32_t t_last;            // unix time of last candle open
+    uint32_t t[CANDLE_MAX];     // unix time of each candle open (gaps make spacing uneven)
     char     updated[6];        // "HH:MM" local time of last successful fetch
     bool     valid;
 };
