@@ -27,8 +27,9 @@ HOLE_DX = 27.35;   HOLE_DY = 72.75;   HOLE_EDGE = 3.00;   // otwory/tulejki mont
 // warstwy od frontu szkła w głąb (9.30 razem): moduł LCD | PCB | tulejki z tyłu
 D_LCD = 3.90;   D_PCB = 2.40;   D_NUT = 3.00;
 
-// USB-C (krawędź y = 0), patrząc od tyłu środek gniazda jest ~1.8 mm w lewo od środka płytki
-USB_OFFSET = 1.8;
+// USB-C (krawędź y = 0) - gniazdo jest na środku krawędzi płytki (sprawdzone na płytce).
+// Gdyby wycięcie trzeba było przesunąć: dodatnia wartość = w stronę krawędzi bez przycisków.
+USB_OFFSET = 0.0;
 USB_W = 13.0;      // otwór na wtyk z obudową kabla
 USB_H = 7.5;
 
