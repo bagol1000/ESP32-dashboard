@@ -3,78 +3,67 @@
 #include <cstring>
 #include "screen_watchlist.h"
 #include "ui_common.h"
+#include "widget_sparkline.h"
 
-static lv_obj_t* s_rows[USER_WL_COUNT][3];
+// 4 x 2 tiles: symbol + change %, big light price with dimmed cents, sparkline
+static const lv_coord_t TILE_W = SCREEN_WIDTH / 4;   // 205
+static const lv_coord_t TILE_H = CONTENT_H / 2;      // 139
+static const lv_coord_t PAD    = 14;
+
+struct Tile {
+    lv_obj_t* change;
+    UiPrice   price;
+    lv_obj_t* spark;
+};
+static Tile s_tiles[USER_WL_COUNT];
 
 lv_obj_t* screen_watchlist_create() {
-    lv_obj_t* scr = lv_obj_create(NULL);
-    lv_obj_set_style_bg_color(scr, lv_color_hex(COL_BG), 0);
-    lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
-
-    lv_obj_t* cont = lv_obj_create(scr);
-    lv_obj_set_size(cont, CONTENT_W, CONTENT_H);
-    lv_obj_align(cont, LV_ALIGN_TOP_LEFT, 0, CONTENT_Y);
-    ui_style_panel(cont);
-    lv_obj_set_style_pad_left(cont, 15, 0);
-    lv_obj_set_style_pad_top(cont, 8, 0);
-
-    ui_label(cont, "WATCHLIST", COL_TEXT2, NULL);
-    lv_obj_t* sub = ui_label(cont, "CRYPTO + STOCKS", COL_ACCENT, NULL);
-    lv_obj_align(sub, LV_ALIGN_TOP_LEFT, 0, 14);
-
-    const int ROW_H   = 90;
-    const int START_Y = 40;
-    const int ROW_W   = 290;  // 320 - 2*15 padding
+    lv_obj_t* scr;
+    lv_obj_t* cont = ui_screen_create(&scr);
 
     for (int i = 0; i < USER_WL_COUNT; i++) {
-        int y = START_Y + i * ROW_H;
+        lv_obj_t* t = ui_panel(cont, (i % 4) * TILE_W, (i / 4) * TILE_H, TILE_W, TILE_H);
 
-        s_rows[i][0] = ui_label(cont, USER_WL[i], COL_ACCENT, NULL);
-        lv_obj_align(s_rows[i][0], LV_ALIGN_TOP_LEFT, 0, y);
+        ui_caps_label(t, USER_WL[i], COL_SYMBOL);
+        lv_obj_set_pos(lv_obj_get_child(t, 0), PAD, 12);
 
-        s_rows[i][1] = ui_label(cont, "---", COL_TEXT, NULL);
-        lv_obj_set_width(s_rows[i][1], ROW_W);
-        lv_obj_set_style_text_align(s_rows[i][1], LV_TEXT_ALIGN_RIGHT, 0);
-        lv_obj_align(s_rows[i][1], LV_ALIGN_TOP_LEFT, 0, y);
+        s_tiles[i].change = ui_label(t, "--", COL_DIM, &font_reg_14);
+        lv_obj_align(s_tiles[i].change, LV_ALIGN_TOP_RIGHT, -PAD, 11);
 
-        s_rows[i][2] = ui_label(cont, "---", COL_DIM, NULL);
-        lv_obj_set_width(s_rows[i][2], ROW_W);
-        lv_obj_set_style_text_align(s_rows[i][2], LV_TEXT_ALIGN_RIGHT, 0);
-        lv_obj_align(s_rows[i][2], LV_ALIGN_TOP_LEFT, 0, y + 20);
+        s_tiles[i].price = ui_price_create(t, &font_light_24, &font_reg_14, PAD, 34);
 
-        if (i < USER_WL_COUNT - 1) {
-            lv_obj_t* ln = lv_obj_create(cont);
-            lv_obj_set_size(ln, ROW_W, 1);
-            lv_obj_align(ln, LV_ALIGN_TOP_LEFT, 0, y + ROW_H - 5);
-            lv_obj_set_style_bg_color(ln, lv_color_hex(COL_DIV), 0);
-            lv_obj_set_style_bg_opa(ln, LV_OPA_COVER, 0);
-            lv_obj_set_style_border_width(ln, 0, 0);
-            lv_obj_clear_flag(ln, LV_OBJ_FLAG_SCROLLABLE);
-        }
+        s_tiles[i].spark = sparkline_create(t, TILE_W - 2 * PAD, 56);
+        lv_obj_set_pos(s_tiles[i].spark, PAD, 72);
     }
+
+    // hairline grid between tiles
+    for (int c = 1; c < 4; c++) ui_vline(cont, c * TILE_W, 0, CONTENT_H, COL_DIV);
+    ui_hline(cont, 0, TILE_H, SCREEN_WIDTH, COL_DIV);
 
     if (DBG) Serial.println("[ScrWL] Created");
     return scr;
 }
 
+static int wl_index(const char* symbol) {
+    for (int i = 0; i < USER_WL_COUNT; i++)
+        if (strcmp(USER_WL[i], symbol) == 0) return i;
+    return -1;
+}
+
 void screen_watchlist_update(const char* symbol, float price, float change_pct) {
     if (!symbol) return;
+    int i = wl_index(symbol);
+    if (i < 0) return;
 
-    for (int i = 0; i < USER_WL_COUNT; i++) {
-        if (strcmp(USER_WL[i], symbol) == 0) {
-            char pb[20];
-            if (price >= 1000.0f) {
-                ui_fmt_price(pb, sizeof(pb), price, 2);
-            } else {
-                snprintf(pb, sizeof(pb), "$%.2f", price);
-            }
-            ui_label_set_text_safe(s_rows[i][1], pb);
+    ui_price_set(s_tiles[i].price, price);
+    char cb[12];
+    ui_fmt_change(cb, sizeof(cb), change_pct);
+    ui_label_set_text_safe(s_tiles[i].change, cb);
+    ui_set_change_color(s_tiles[i].change, change_pct);
+    lv_obj_align(s_tiles[i].change, LV_ALIGN_TOP_RIGHT, -PAD, 11);
+}
 
-            char cb[12];
-            ui_fmt_change(cb, sizeof(cb), change_pct);
-            ui_label_set_text_safe(s_rows[i][2], cb);
-            ui_set_change_color(s_rows[i][2], change_pct);
-            return;
-        }
-    }
+void screen_watchlist_update_series(int idx, const CandleSeries& s) {
+    if (idx < 0 || idx >= USER_WL_COUNT) return;
+    sparkline_set_data(s_tiles[idx].spark, &s);
 }

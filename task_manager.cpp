@@ -4,7 +4,7 @@
 #include "data_manager.h"
 #include "fetch_macro.h"
 #include "fetch_calendar.h"
-#include "fetch_chart.h"     // NEW: intraday chart
+#include "fetch_candles.h"
 #include "secrets.h"
 
 QueueHandle_t g_data_queue = NULL;
@@ -16,7 +16,29 @@ static unsigned long s_t_crypto   = 0;
 static unsigned long s_t_stock    = 0;
 static unsigned long s_t_macro    = 0;
 static unsigned long s_t_calendar = 0;
-static unsigned long s_t_chart    = 0;
+static unsigned long s_t_finnhub  = 0;   // last Finnhub request
+
+// Fetches one due candle series (if any) and notifies the UI. Returns true if it fetched.
+static bool run_due_candles() {
+    int idx = candles_next_due(millis());
+    if (idx < 0) return false;
+    if (fetch_candles(idx) == FETCH_OK) {
+        DataMessage m;
+        m.type = MSG_CANDLES;
+        m.payload.index = idx;
+        task_manager_send(m, 50);
+    }
+    return true;
+}
+
+// Finnhub allows 60 req/min: keep >= FINNHUB_SPACING_MS between calls. Instead of idling,
+// use the wait for at most one due candle fetch (Yahoo/Binance are not rate limited here).
+static void pace_finnhub() {
+    if (millis() - s_t_finnhub < FINNHUB_SPACING_MS) run_due_candles();
+    unsigned long elapsed = millis() - s_t_finnhub;
+    if (elapsed < FINNHUB_SPACING_MS) vTaskDelay(pdMS_TO_TICKS(FINNHUB_SPACING_MS - elapsed));
+    s_t_finnhub = millis();
+}
 
 static void task_data(void* p) {
     while (WiFi.status() != WL_CONNECTED) {
@@ -24,13 +46,11 @@ static void task_data(void* p) {
     }
     vTaskDelay(pdMS_TO_TICKS(2000));   // let connection stabilize
 
-    if (DBG) Serial.printf("[TaskData] Started, heap=%dKB\n",
-                           ESP.getFreeHeap() / 1024);
+    if (DBG) Serial.printf("[TaskData] Started, heap=%dKB\n", ESP.getFreeHeap() / 1024);
 
     for (;;) {
         unsigned long now = millis();
 
-        // Skip all fetches if WiFi is down
         if (WiFi.status() != WL_CONNECTED) {
             vTaskDelay(pdMS_TO_TICKS(1000));
             continue;
@@ -48,13 +68,16 @@ static void task_data(void* p) {
                 }
                 vTaskDelay(pdMS_TO_TICKS(100));
             }
+            // BTC candles first so the candle screen has data quickly after boot
+            if (candles_next_due(millis()) == 0) run_due_candles();
         }
 
-        // ~50 calls × 1.1s ≈ 55s burst — fits under Finnhub 60 req/min
+        // ~50 calls x 1.1 s = 55 s burst; due candle series are fetched inside the gaps
         if (now - s_t_stock >= FETCH_STOCKS_MS || s_t_stock == 0) {
             s_t_stock = now;
             if (DBG) Serial.printf("[TaskData] Fetching %d stocks...\n", NASDAQ_POOL_COUNT);
             for (int i = 0; i < NASDAQ_POOL_COUNT; i++) {
+                pace_finnhub();
                 AssetData d;
                 if (fetch_stock(NASDAQ_POOL[i], d) == FETCH_OK) {
                     DataMessage m;
@@ -62,10 +85,8 @@ static void task_data(void* p) {
                     m.payload.asset = d;
                     task_manager_send(m, 50);
                 }
-                vTaskDelay(pdMS_TO_TICKS(1100));   // 1.1s between calls → max 54/min
             }
-            if (DBG) Serial.printf("[TaskData] Stock burst done, heap=%dKB\n",
-                                   ESP.getFreeHeap() / 1024);
+            if (DBG) Serial.printf("[TaskData] Stock burst done, heap=%dKB\n", ESP.getFreeHeap() / 1024);
         }
 
         if (now - s_t_macro >= FETCH_MACRO_MS || s_t_macro == 0) {
@@ -77,12 +98,13 @@ static void task_data(void* p) {
                 m.payload.macro = md;
                 task_manager_send(m, 50);
             }
-            vTaskDelay(pdMS_TO_TICKS(500));   // let system breathe
+            vTaskDelay(pdMS_TO_TICKS(500));
         }
 
         if (now - s_t_calendar >= FETCH_CALENDAR_MS || s_t_calendar == 0) {
             CalendarEvent ev[MAX_CAL_EVENTS];
             int cnt = 0;
+            pace_finnhub();   // calendar is a Finnhub endpoint too
             if (fetch_calendar_events(ev, MAX_CAL_EVENTS, &cnt) == FETCH_OK) {
                 s_t_calendar = now;
                 DataMessage m;
@@ -91,29 +113,18 @@ static void task_data(void* p) {
             } else {
                 s_t_calendar = now - FETCH_CALENDAR_MS + 15000;
             }
-            vTaskDelay(pdMS_TO_TICKS(1000));   // large fetch, let WiFi task run
-        }
-
-        if (now - s_t_chart >= FETCH_CHART_MS || s_t_chart == 0) {
-            ChartData cd;
-            memset(&cd, 0, sizeof(cd));
-            if (fetch_chart_data(CHART_TICKER, cd) == FETCH_OK) {
-                s_t_chart = now;
-                DataMessage m;
-                m.type = MSG_CHART;
-                task_manager_send(m, 50);
-            } else {
-                s_t_chart = now - FETCH_CHART_MS + 20000;
-            }
             vTaskDelay(pdMS_TO_TICKS(500));
         }
+
+        // Candle series that became due outside the stock burst
+        run_due_candles();
 
         static unsigned long s_diag = 0;
         if (now - s_diag >= 30000) {
             s_diag = now;
-            if (DBG) Serial.printf("[TaskData] stack=%d heap=%dKB\n",
+            if (DBG) Serial.printf("[TaskData] stack=%d heap=%dKB psram=%dKB\n",
                                    uxTaskGetStackHighWaterMark(NULL),
-                                   ESP.getFreeHeap() / 1024);
+                                   ESP.getFreeHeap() / 1024, ESP.getFreePsram() / 1024);
         }
 
         vTaskDelay(pdMS_TO_TICKS(100));
@@ -135,10 +146,8 @@ static void task_wifi(void* p) {
 
             if (ok) {
                 IPAddress ip = WiFi.localIP();
-                snprintf(m.payload.wifi.ip, 16, "%d.%d.%d.%d",
-                         ip[0], ip[1], ip[2], ip[3]);
-                if (DBG) Serial.printf("[TaskWiFi] Connected %s\n",
-                                       m.payload.wifi.ip);
+                snprintf(m.payload.wifi.ip, 16, "%d.%d.%d.%d", ip[0], ip[1], ip[2], ip[3]);
+                if (DBG) Serial.printf("[TaskWiFi] Connected %s\n", m.payload.wifi.ip);
             } else {
                 m.payload.wifi.ip[0] = '\0';
                 if (DBG) Serial.println("[TaskWiFi] Disconnected, reconnecting...");
