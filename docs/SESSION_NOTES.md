@@ -56,3 +56,23 @@ Stan na koniec sesji (gałąź `ui-redesign`, firmware `6.1`, `FIRMWARE_NVS_VER 
   2. **Poprawka adaptera `finboardApi.ts`:** realny `/api/v1/info` w `api_server.cpp` zwraca `uptime_sec`, `heap_kb`, `psram_kb` (już w KB) i `hostname` zamiast `uptime`/`heap`/`psram` w bajtach (`light_mode: true/false` jest zgodne).
   3. **Serwowanie aplikacji bez blokady Mixed Content (HTTPS→HTTP):** rozważyć wgranie zbudowanego frontendu (gzip) na ESP32 (SPIFFS/LittleFS) pod `http://finboard.local/` jako PWA na telefon.
   4. **Rozbudowa firmware płytki pod nowe funkcje z aplikacji:** m.in. gęstość Watchlisty (`1/2/4/6/8`), `POST /api/v1/control` (pilot + jasność bez zapisu NVS), `GET /api/v1/status`, indywidualne czasy per ekran, tryb nocny / Ambient Clock, alerty oraz nowe ekrany (Heatmapa NASDAQ, Global Pulse, Market News) + wciąż aktualne testy sprzętowe z sekcji 2 powyżej (`UI_LIGHT_MODE 1` w `config.h`).
+
+---
+
+## 4. Sesja 2026-12-12 — Kroki 2, 1 i 3 (Firmware v6.2 + Integracja Companion App + UI Pro)
+
+- **Krok 2 (Porządki i baza):**
+  - Przywrócono `#define UI_LIGHT_MODE -1` w `config.h`, dokończono migrację ArduinoJson 7 (`StaticJsonDocument` → `JsonDocument` w `data_manager.cpp`), uzupełniono `.gitignore`, zacommitowano bazę `ui-redesign` w 4 logicznych commitach.
+- **Krok 1 (Firmware API v6.2 + integracja `app/tiny-hardware-preview/`):**
+  - Nowy moduł `runtime_state.h/.cpp` (dedykowany mutex statusu + kolejka komend pilota Core 0 → Core 1 bez kontencji z `lvgl_mux`).
+  - Nowe endpointy w `api_server.cpp`: `POST /api/v1/control` (`next`/`prev`/`goto`/`pause`/`resume`/`pin`/`unpin`/`refresh`/`standby` + `brightness` na żywo bez zapisu do NVS) oraz `GET /api/v1/status` (bieżący ekran, `paused`/`pinned`/`standby`, jasność na żywo, notowania, `age_sec`, ładowanie i błędy per symbol).
+  - Nawigacja `ui_navigate_prev()` i `ui_navigate_to()` w `ui_common.cpp`, manualny refresh bez czyszczenia cache świec (`fetch_candles_mark_all_due()`).
+  - Rozszerzenie `AppSettings` (`FIRMWARE_NVS_VER = 16`): `SCR_HEATMAP`, `wl_density` (`0/1/2/4/6/8`), `wl_style` (`grid`/`cards`), `chart_flags` (`ema9`/`ema20`/`rsi14`/`volume`).
+  - Zaktualizowano `app/tiny-hardware-preview/` (`finboardApi.ts`, `deviceConfig.ts`, `finboardStore.tsx`, `ConnectionCard.tsx`, `DiagnosticsCard.tsx`, `HardwarePreview.tsx`, `WatchlistTab.tsx`, `finboard.test.ts`): naprawiono parser `/api/v1/info` (`uptime_sec`/`heap_kb`/`psram_kb`/`hostname`), podpięto żywego pilota, suwak jasności przez `/control` (preview ~120 ms) + `/config` (zapis ~1200 ms), 3 s polling `/api/v1/status` oraz wyłączenie symulowanego demo-heartbeat w trybie Live.
+- **Krok 3 (Nowe ekrany i UI Pro):**
+  - **Heatmapa NASDAQ** (`screen_heatmap.h/.cpp`, `SCR_HEATMAP`): siatka 7×4 (top 28 spółek z istniejącego `s_nasdaq_cache`, zero dodatkowych zapytań HTTP, custom-draw bez obiektów-dzieci, pre-miksowane kolory z automatycznym kontrastem tekstu dla dark/light).
+  - **Watchlista v2** (`screen_watchlist.cpp`, `widget_sparkline.h/.cpp`): gęstość `auto/1/2/4/6/8` (w tym układ hero `1×1` z `font_light_44`) oraz styl kartowy `cards` (`COL_SURFACE`, 2 px górny pasek akcentu, `sparkline_set_bg()`), przełączane na żywo bez czyszczenia cache notowań.
+  - **Wykres świecowy „Pro”** (`widget_candles.h/.cpp`, `screen_chart.cpp`): **EMA(20)** (`COL_EMA20` cyjan), pigułka **RSI(14)** (wygładzanie Wildera), przełącznik wolumenu oraz etykieta zakresu czasu okna (`5M · 5H`) + lustrzane testy w `tests/host/math.test.mjs`.
+- **Weryfikacja:**
+  - `node tests/host/math.test.mjs`: `15/15 PASS`, `node tests/host/market.test.mjs`: `10/10 PASS`.
+  - Kompilacja `arduino-cli` (`esp32s3` QIO/OPI/16M/huge_app): OK (`1 455 819 B` Flash / 46%, `82 620 B` RAM / 25%).

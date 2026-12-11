@@ -1,12 +1,11 @@
 # TODO — co dalej
 
-Stan na 2026-11-20 (firmware 6.1, gałąź `ui-redesign`).
+Stan na 2026-12-12 (firmware 6.2, `FIRMWARE_NVS_VER = 16`, gałąź `ui-redesign`).
 
 ## 0. Porządki w repo
 
-- [ ] Zacommitować bieżącą pracę z `ui-redesign` (29 zmienionych plików + nowe: `api_server.*`,
-      `market_hours.*`, nowe fonty, `tests/host/market.test.mjs`) — najlepiej w kilku logicznych commitach.
-- [ ] Ujednolicić ArduinoJson 7: `StaticJsonDocument` → `JsonDocument` (6 miejsc w starszych fetcherach).
+- [x] Zacommitować bieżącą pracę z `ui-redesign` (logiczne commity).
+- [x] Ujednolicić ArduinoJson 7: `StaticJsonDocument` → `JsonDocument` (zakończone w `data_manager.cpp`).
 
 ## 1. Integracja z aplikacją na telefon
 
@@ -16,14 +15,13 @@ jest w sieci domowej. Do pełnej aplikacji brakuje (kolejność = priorytet):
 - [ ] **Provisioning WiFi** — SSID/hasło i klucz Finnhub są zaszyte w `secrets.h`.
       Tryb konfiguracji przy braku sieci: SoftAP + portal albo BLE (`WiFiProv`). Dane zapisane w NVS,
       `secrets.h` tylko jako wartości domyślne. Klucz Finnhub ustawiany z aplikacji.
-- [ ] **Endpoint z danymi** — `GET /api/v1/status` (lub `/data`): bieżący ekran, WiFi, ceny z watchlisty,
-      czas ostatniego quote'a, stan ładowania per symbol, **błędne symbole** (dziś niepoprawny ticker
-      jest akceptowany i po prostu nigdy się nie ładuje).
+- [x] **Endpoint z danymi** — `GET /api/v1/status`: bieżący ekran, WiFi, ceny z watchlisty,
+      czas ostatniego quote'a (`age_sec`), stan ładowania per symbol, **błędne symbole** (`status`/`error`).
 - [ ] **Unikalne wykrywanie urządzeń** — nazwa mDNS `finboard-XXXX` (z MAC) zamiast stałej `finboard`,
       własny typ usługi `_finboard._tcp` z TXT (`fw`, `api`). W aplikacji iOS: `NSBonjourServices`
       + `NSLocalNetworkUsageDescription`.
-- [ ] **Sterowanie na żywo** — `POST /api/v1/control` (następny/poprzedni ekran, pauza rotacji,
-      jasność bez zapisu do NVS). Dziś każda zmiana jasności = zapis do flasha (problem przy suwaku).
+- [x] **Sterowanie na żywo** — `POST /api/v1/control` (następny/poprzedni ekran, `goto`, pauza/wznów,
+      `pin`/`unpin`, `refresh`, `standby`, jasność na żywo bez zapisu do NVS).
 - [ ] **OTA** — zmiana schematu partycji z „Huge APP (No OTA)” na wariant z OTA (16 MB flash wystarczy),
       endpoint do wgrania firmware z aplikacji.
 - [ ] **Push zamiast odpytywania** — WebSocket lub SSE (zmiana configu, nowe ceny). Do tego czasu

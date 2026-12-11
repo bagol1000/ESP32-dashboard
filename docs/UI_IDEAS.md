@@ -7,7 +7,7 @@ Wszystkie poniższe propozycje respektują ograniczenia panelu ST7701 (`820×320
 
 ## 1. Nowe ekrany „wow” pod proporcje 820×320
 
-- [ ] **Heatmapa NASDAQ (styl Finviz)**
+- [x] **Heatmapa NASDAQ (styl Finviz)**
   - **Zero dodatkowych zapytań HTTP** — korzysta w całości z już pobieranej puli 43 spółek w `s_nasdaq_cache`.
   - Siatka kafelków kolorowanych pre-miksowanymi odcieniami od głębokiej zieleni przez neutralny grafit po czerwień (proporcjonalnie do `change_pct`), z tickerem i `%` w środku.
 - [ ] **Ekran „Global Pulse” (indeksy, surowce, waluty)**
@@ -21,11 +21,11 @@ Wszystkie poniższe propozycje respektują ograniczenia panelu ST7701 (`820×320
 
 ## 2. Nowoczesne detale na istniejących ekranach
 
-- [ ] **Styl kartowy na Watchliście (Cards + Accent Strip)**
+- [x] **Styl kartowy na Watchliście (Cards + Accent Strip)** (dodatkowo gęstość siatki `auto/1/2/4/6/8` z trybem hero `1×1`)
   - Zamiast samej siatki linii podziału: zaokrąglone karty na `COL_SURFACE` (`#0D1014`) z 6 px odstępami i 2 px kolorowym paskiem akcentu (`COL_UP`/`COL_DOWN`) na górnej krawędzi karty.
 - [ ] **Nowoczesny wskaźnik Fear & Greed (styl Apple Watch / kokpit)**
   - Zastąpienie kanciastego `lv_meter` ze wskazówką przez gładki łuk (`lv_arc` / custom-draw) z białą kropką/znacznikiem osadzonym bezpośrednio na łuku — środek półkola pozostaje czysty dla jeszcze bardziej czytelnej liczby i statusu.
-- [ ] **Wykres świecowy „Pro” (0 dodatkowych zapytań HTTP)**
+- [x] **Wykres świecowy „Pro” (0 dodatkowych zapytań HTTP)**
   - Druga średnia **EMA(20)** w chłodnym cyjanie obok bursztynowej **EMA(9)** (lub **VWAP**).
   - Kompaktowa pigułka **RSI(14)** w lewym panelu (zielona `<30`, czerwona `>70`), liczona lokalnie z obecnych 64 świec.
   - Etykieta zakresu czasowego okna (np. `5M · 5H`).
