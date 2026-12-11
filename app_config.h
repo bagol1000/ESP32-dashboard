@@ -10,12 +10,20 @@
 enum AssetKind : uint8_t { KIND_CRYPTO = 0, KIND_STOCK = 1 };
 
 enum UiTransition : uint8_t { TRANS_SLIDE = 0, TRANS_FADE = 1, TRANS_NONE = 2, TRANS_COUNT = 3 };
+enum WlTileStyle  : uint8_t { WL_STYLE_GRID = 0, WL_STYLE_CARDS = 1, WL_STYLE_COUNT = 2 };
+
+#define CHART_FLAG_EMA9    0x01
+#define CHART_FLAG_EMA20   0x02
+#define CHART_FLAG_RSI14   0x04
+#define CHART_FLAG_VOLUME  0x08
+#define CHART_FLAGS_ALL    (CHART_FLAG_EMA9 | CHART_FLAG_EMA20 | CHART_FLAG_RSI14 | CHART_FLAG_VOLUME)
 
 #define THEME_COUNT        3
 #define APP_INTERVAL_COUNT 6
 extern const char* const APP_INTERVALS[APP_INTERVAL_COUNT];     // "1m" "5m" "15m" "30m" "1h" "1d"
 extern const char* const APP_THEMES[THEME_COUNT];               // "neon" "classic" "colorblind"
 extern const char* const APP_TRANSITIONS[TRANS_COUNT];          // "slide" "fade" "none"
+extern const char* const APP_WL_STYLES[WL_STYLE_COUNT];         // "grid" "cards"
 extern const char* const APP_SCREEN_NAMES[SCR_COUNT];           // "watchlist" "macro" ...
 
 struct WlEntry {
@@ -34,6 +42,9 @@ struct AppSettings {
     uint8_t transition;        // UiTransition
     uint8_t chart_dwell_sec;   // 2..60, time per ticker on the candle screen
     char    interval[4];       // candle interval, one of APP_INTERVALS
+    uint8_t wl_density;        // 0 = auto, or 1 / 2 / 4 / 6 / 8
+    uint8_t wl_style;          // WlTileStyle (grid / cards)
+    uint8_t chart_flags;       // CHART_FLAG_* bitmask (ema9, ema20, rsi14, volume)
     uint8_t wl_count;          // 1..WL_MAX
     WlEntry wl[WL_MAX];
 };

@@ -31,6 +31,8 @@ void ui_set_screen_badge(ScreenIndex idx, const char* text, uint32_t color);  //
 void ui_register_screen(ScreenIndex idx, lv_obj_t* scr);
 void ui_show_screen(ScreenIndex idx);                // immediate (boot)
 void ui_navigate_next();                             // animated switch to the next active screen
+void ui_navigate_prev();                             // animated switch to the previous active screen
+void ui_navigate_to(ScreenIndex idx);                // animated switch to a specific registered screen
 void ui_dots_update();
 void ui_anim_tick();
 bool ui_anim_is_busy();                              // true while a screen transition is running

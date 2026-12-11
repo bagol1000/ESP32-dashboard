@@ -17,9 +17,11 @@ static const lv_coord_t MARK_W   = 4;
 static const lv_coord_t MARK_H   = 12;
 
 static lv_obj_t* s_pair             = NULL;
+static lv_obj_t* s_span             = NULL;
 static UiPrice   s_price;
 static UiPill    s_change           = {NULL, NULL};
 static lv_obj_t* s_abs              = NULL;
+static UiPill    s_rsi              = {NULL, NULL};
 static lv_obj_t* s_range_fill       = NULL;
 static lv_obj_t* s_range_mark       = NULL;
 static lv_obj_t* s_ohlc[4]          = {NULL};
@@ -36,9 +38,11 @@ lv_obj_t* screen_chart_create() {
     lv_obj_set_style_bg_color(panel, lv_color_hex(COL_SURFACE), 0);
     lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
 
-    // Pair label: y = 10..25 (font_semi_14 = 16 px)
+    // Pair label + timeframe span: y = 10..25 (font_semi_14 = 16 px)
     s_pair = ui_caps_label(panel, "", COL_SYMBOL);
     lv_obj_set_pos(s_pair, PX, 10);
+    s_span = ui_caps_label(panel, "", COL_LABEL);
+    lv_obj_align(s_span, LV_ALIGN_TOP_RIGHT, -PX, 10);
 
     // Big price: y = 36..77 (font_light_44 = 42 px)
     s_price = ui_price_create(panel, &font_light_44, &font_reg_22, PX, 36);
@@ -50,9 +54,12 @@ lv_obj_t* screen_chart_create() {
     lv_obj_update_layout(s_change.box);
     lv_obj_align_to(s_abs, s_change.box, LV_ALIGN_OUT_RIGHT_MID, 8, 0);
 
-    // Visual range bar: label y = 114..129, track y = 136..141, marker y = 133..144
+    // Visual range bar + RSI(14) pill: label y = 114..129, pill y = 111..128, track y = 136..141, marker y = 133..144
     lv_obj_t* range_lbl = ui_caps_label(panel, "RANGE", COL_LABEL);
     lv_obj_set_pos(range_lbl, PX, 114);
+
+    s_rsi = ui_pill_create(panel, "RSI --", COL_DIM, COL_SURFACE_HI, FONT_LABEL, 6, 1);
+    lv_obj_align(s_rsi.box, LV_ALIGN_TOP_RIGHT, -PX, 111);
 
     lv_obj_t* track = ui_panel(panel, PX, TRACK_Y, TRACK_W, TRACK_H);
     lv_obj_set_style_bg_color(track, lv_color_hex(COL_TRACK), 0);
@@ -109,6 +116,45 @@ static void fmt_level(char* buf, size_t sz, float v) {
     else                           snprintf(buf, sz, "%.2f", v);
 }
 
+// Compact uppercase duration ("45M", "5H", "64D"). Mirrored in tests/host/math.test.mjs
+static void fmt_span(char* buf, size_t sz, uint32_t span_sec) {
+    if (span_sec < 3600UL) {
+        unsigned long m = (span_sec + 30UL) / 60UL;
+        if (m < 1UL) m = 1UL;
+        snprintf(buf, sz, "%luM", m);
+    } else if (span_sec < 86400UL) {
+        unsigned long h = (span_sec + 1800UL) / 3600UL;
+        snprintf(buf, sz, "%luH", h);
+    } else {
+        unsigned long d = (span_sec + 43200UL) / 86400UL;
+        snprintf(buf, sz, "%luD", d);
+    }
+}
+
+// Wilder-smoothed RSI(14); returns -1.0f when fewer than 15 candles are available.
+// Mirrored in tests/host/math.test.mjs
+static float compute_rsi14(const Candle* k, int count) {
+    if (!k || count < 15) return -1.0f;
+    float gain = 0.0f, loss = 0.0f;
+    for (int i = 1; i <= 14; i++) {
+        float d = k[i].c - k[i - 1].c;
+        if (d > 0.0f) gain += d;
+        else if (d < 0.0f) loss -= d;
+    }
+    float avg_gain = gain / 14.0f;
+    float avg_loss = loss / 14.0f;
+    for (int i = 15; i < count; i++) {
+        float d = k[i].c - k[i - 1].c;
+        float g = (d > 0.0f) ? d : 0.0f;
+        float l = (d < 0.0f) ? -d : 0.0f;
+        avg_gain = (avg_gain * 13.0f + g) / 14.0f;
+        avg_loss = (avg_loss * 13.0f + l) / 14.0f;
+    }
+    if (avg_gain == 0.0f && avg_loss == 0.0f) return 50.0f;
+    if (avg_loss == 0.0f) return 100.0f;
+    return 100.0f - (100.0f / (1.0f + avg_gain / avg_loss));
+}
+
 void screen_chart_show(int idx, const CandleSeries& s) {
     if (!s_candles) return;
 
@@ -130,17 +176,67 @@ void screen_chart_show(int idx, const CandleSeries& s) {
         }
     }
 
+    candles_set_flags(s_candles, g_ui_cfg.chart_flags);
     candles_set_data(s_candles, &s);
 
+    const bool show_rsi = (g_ui_cfg.chart_flags & CHART_FLAG_RSI14) != 0;
+
     if (!s.valid || s.count < 2) {
+        ui_label_set_text_safe(s_span, "");
         ui_price_set(s_price, 0.0f);
         ui_pill_set(s_change, "--", COL_DIM, COL_SURFACE_HI);
         ui_label_set_text_safe(s_abs, "");
+        if (!show_rsi) {
+            lv_obj_add_flag(s_rsi.box, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_clear_flag(s_rsi.box, LV_OBJ_FLAG_HIDDEN);
+            ui_pill_set(s_rsi, "RSI --", COL_DIM, COL_SURFACE_HI);
+            lv_obj_update_layout(s_rsi.box);
+            lv_obj_align(s_rsi.box, LV_ALIGN_TOP_RIGHT, -PX, 111);
+        }
         lv_obj_add_flag(s_range_fill, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(s_range_mark, LV_OBJ_FLAG_HIDDEN);
         for (int i = 0; i < 4; i++) ui_label_set_text_safe(s_ohlc[i], "--");
         ui_label_set_text_safe(s_updated, "");
         return;
+    }
+
+    // Timeframe + compact span label (top-right, opposite s_pair)
+    char iv[8];
+    size_t iv_len = 0;
+    for (; iv_len < sizeof(iv) - 1 && s.interval[iv_len]; iv_len++) {
+        char c = s.interval[iv_len];
+        iv[iv_len] = (c >= 'a' && c <= 'z') ? (char)(c - 32) : c;
+    }
+    iv[iv_len] = '\0';
+    if (s.t[0] > 1700000000UL && s.t[s.count - 1] > s.t[0]) {
+        char sp[16];
+        fmt_span(sp, sizeof(sp), s.t[s.count - 1] - s.t[0]);
+        if (iv[0]) snprintf(buf, sizeof(buf), "%s \xC2\xB7 %s", iv, sp);
+        else       snprintf(buf, sizeof(buf), "%s", sp);
+    } else {
+        snprintf(buf, sizeof(buf), "%s", iv);
+    }
+    ui_label_set_text_safe(s_span, buf);
+    lv_obj_align(s_span, LV_ALIGN_TOP_RIGHT, -PX, 10);
+
+    // RSI(14) pill (top-right opposite RANGE)
+    if (!show_rsi) {
+        lv_obj_add_flag(s_rsi.box, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_clear_flag(s_rsi.box, LV_OBJ_FLAG_HIDDEN);
+        float rsi = compute_rsi14(s.k, s.count);
+        if (rsi < 0.0f) {
+            ui_pill_set(s_rsi, "RSI --", COL_DIM, COL_SURFACE_HI);
+        } else {
+            snprintf(buf, sizeof(buf), "RSI %ld", lroundf(rsi));
+            uint32_t fg = COL_LABEL, bg = COL_SURFACE_HI;
+            if (rsi >= 70.0f)      { fg = COL_DOWN; bg = COL_DOWN_BG; }
+            else if (rsi <= 30.0f) { fg = COL_UP;   bg = COL_UP_BG;   }
+            ui_pill_set(s_rsi, buf, fg, bg);
+        }
+        lv_obj_update_layout(s_rsi.box);
+        lv_obj_align(s_rsi.box, LV_ALIGN_TOP_RIGHT, -PX, 111);
     }
 
     const Candle& first = s.k[0];

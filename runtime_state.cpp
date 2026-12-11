@@ -1,0 +1,149 @@
+#include <Arduino.h>
+#include <cstring>
+#include <cstdio>
+#include "runtime_state.h"
+#include "lcd_bl_pwm_bsp.h"
+
+static SemaphoreHandle_t s_mux = NULL;
+static QueueHandle_t     s_cmd_q = NULL;
+static RuntimeStatus     s_st;
+static volatile bool     s_refresh_req = false;
+static volatile bool     s_standby_cleared = false;
+
+void runtime_state_init() {
+    if (!s_mux) s_mux = xSemaphoreCreateMutex();
+    if (!s_cmd_q) s_cmd_q = xQueueCreate(8, sizeof(ControlCmd));
+    memset(&s_st, 0, sizeof(s_st));
+    s_st.pinned_screen   = -1;
+    s_st.brightness_live = app_config_get_brightness();
+    s_st.auto_rotate     = app_config_get_auto_rotate();
+    snprintf(s_st.header_status, sizeof(s_st.header_status), "LOADING");
+}
+
+void runtime_state_reset_watchlist(const AppSettings& cfg) {
+    if (!s_mux) return;
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    s_st.wl_count = cfg.wl_count <= WL_MAX ? cfg.wl_count : WL_MAX;
+    memset(s_st.wl, 0, sizeof(s_st.wl));
+    for (int i = 0; i < s_st.wl_count; i++) {
+        strncpy(s_st.wl[i].symbol, cfg.wl[i].symbol, WL_SYMBOL_LEN - 1);
+        s_st.wl[i].kind   = cfg.wl[i].kind;
+        s_st.wl[i].market = cfg.wl[i].market;
+    }
+    xSemaphoreGive(s_mux);
+}
+
+bool runtime_send_control(const ControlCmd& cmd) {
+    if (!s_cmd_q) return false;
+    return xQueueSend(s_cmd_q, &cmd, 0) == pdTRUE;
+}
+
+bool runtime_poll_control(ControlCmd& out) {
+    if (!s_cmd_q) return false;
+    return xQueueReceive(s_cmd_q, &out, 0) == pdTRUE;
+}
+
+void runtime_request_refresh() {
+    s_refresh_req = true;
+}
+
+bool runtime_take_refresh_request() {
+    if (!s_refresh_req) return false;
+    s_refresh_req = false;
+    return true;
+}
+
+void runtime_apply_live_brightness(uint8_t v, bool clear_standby) {
+    setUpduty(0xFF - v);
+    if (!s_mux) return;
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    s_st.brightness_live = v;
+    if (clear_standby && v > 0 && s_st.standby) {
+        s_st.standby = false;
+        s_standby_cleared = true;
+    }
+    xSemaphoreGive(s_mux);
+}
+
+bool runtime_take_standby_cleared() {
+    if (!s_standby_cleared) return false;
+    s_standby_cleared = false;
+    return true;
+}
+
+void runtime_set_ui_state(ScreenIndex scr, bool auto_rotate, bool paused, int8_t pinned,
+                          bool standby, uint16_t dwell_rem, const char* chart_sym,
+                          const char* hdr_status, bool wifi_on) {
+    if (!s_mux) return;
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    s_st.current_screen      = (uint8_t)scr;
+    s_st.auto_rotate         = auto_rotate;
+    s_st.paused              = paused;
+    s_st.pinned_screen       = pinned;
+    s_st.standby             = standby;
+    s_st.dwell_remaining_sec = dwell_rem;
+    s_st.wifi_connected      = wifi_on;
+    if (chart_sym) {
+        strncpy(s_st.chart_symbol, chart_sym, WL_SYMBOL_LEN - 1);
+        s_st.chart_symbol[WL_SYMBOL_LEN - 1] = '\0';
+    } else {
+        s_st.chart_symbol[0] = '\0';
+    }
+    if (hdr_status) {
+        strncpy(s_st.header_status, hdr_status, sizeof(s_st.header_status) - 1);
+        s_st.header_status[sizeof(s_st.header_status) - 1] = '\0';
+    }
+    xSemaphoreGive(s_mux);
+}
+
+void runtime_set_loading(bool watchlist, bool movers) {
+    if (!s_mux) return;
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    s_st.loading_watchlist = watchlist;
+    s_st.loading_movers    = movers;
+    xSemaphoreGive(s_mux);
+}
+
+void runtime_report_quote(int idx, const char* sym, const AssetData* d, FetchResult fr, unsigned long now_ms) {
+    if (!s_mux || idx < 0 || idx >= WL_MAX) return;
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    if (idx < s_st.wl_count && (!sym || strcmp(s_st.wl[idx].symbol, sym) == 0)) {
+        WlSlotStatus& slot = s_st.wl[idx];
+        slot.last_err = (uint8_t)fr;
+        if (fr == FETCH_OK && d && d->valid) {
+            slot.price      = d->price;
+            slot.change_pct = d->change_pct;
+            slot.has_quote  = true;
+            slot.quote_ms   = now_ms;
+        }
+    }
+    xSemaphoreGive(s_mux);
+}
+
+void runtime_report_candles(int idx, const char* sym, bool ok) {
+    if (!s_mux || idx < 0 || idx >= WL_MAX) return;
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    if (idx < s_st.wl_count && (!sym || strcmp(s_st.wl[idx].symbol, sym) == 0)) {
+        s_st.wl[idx].candles_ok = ok;
+    }
+    xSemaphoreGive(s_mux);
+}
+
+void runtime_get_status(RuntimeStatus& out) {
+    if (!s_mux) { memset(&out, 0, sizeof(out)); out.pinned_screen = -1; return; }
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    out = s_st;
+    xSemaphoreGive(s_mux);
+}
+
+const char* fetch_result_name(FetchResult fr) {
+    switch (fr) {
+        case FETCH_OK:      return NULL;
+        case FETCH_NET_ERR: return "net_err";
+        case FETCH_API_ERR: return "api_err";
+        case FETCH_JSON_ERR:return "json_err";
+        case FETCH_TIMEOUT: return "timeout";
+        case FETCH_NO_WIFI: return "no_wifi";
+        default:            return "unknown";
+    }
+}

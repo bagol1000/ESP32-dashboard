@@ -8,6 +8,7 @@
 #include "secrets.h"
 #include "config.h"
 #include "app_config.h"
+#include "runtime_state.h"
 #include "api_server.h"
 #include "market_hours.h"
 #include "data_manager.h"
@@ -20,6 +21,7 @@
 #include "screen_watchlist.h"
 #include "screen_calendar.h"
 #include "screen_movers.h"
+#include "screen_heatmap.h"
 #include "screen_chart.h"
 
 // ---- UI-task state (only touched by ui_consumer_task, or by setup() before it starts) ----
@@ -40,6 +42,10 @@ static CalendarState s_cal_state = CAL_LOADING;
 static int           s_cal_today = 0;              // events shown on the calendar screen
 
 static bool          s_wifi_on = false;
+static char          s_hdr_status_txt[24] = "LOADING";
+static bool          s_remote_paused = false;
+static int8_t        s_pinned_scr = -1;
+static bool          s_standby = false;
 
 // Candle screen state
 static bool          s_series_valid[WL_MAX] = {false};
@@ -109,7 +115,7 @@ static void chart_show(int idx) {
 }
 
 // Loads the settings into g_ui_cfg and brings the UI in line with them. LVGL lock must be held.
-static void ui_apply_config(bool first) {
+static bool ui_apply_config(bool first) {
     const AppSettings old = g_ui_cfg;
     s_ui_gen = app_config_generation();
     app_config_get(g_ui_cfg);
@@ -119,6 +125,13 @@ static void ui_apply_config(bool first) {
         memcmp(old.wl, g_ui_cfg.wl, sizeof(old.wl)) != 0 ||
         strcmp(old.interval, g_ui_cfg.interval) != 0;
 
+    const bool layout_changed = !first && (
+        old.wl_density != g_ui_cfg.wl_density ||
+        old.wl_style   != g_ui_cfg.wl_style);
+
+    const bool chart_flags_changed = !first && (old.chart_flags != g_ui_cfg.chart_flags);
+    const bool resumed_rotate = !first && !old.auto_rotate && g_ui_cfg.auto_rotate;
+
     if (data_changed) {
         memset(s_wl_cache, 0, sizeof(s_wl_cache));
         memset(s_wl_quote_ms, 0, sizeof(s_wl_quote_ms));
@@ -126,26 +139,51 @@ static void ui_apply_config(bool first) {
         memset(s_series_valid, 0, sizeof(s_series_valid));
         s_nasdaq_count = 0;
         s_chart_shown = 0;
+        runtime_state_reset_watchlist(g_ui_cfg);
         if (!first) {
             screen_watchlist_apply_config();
             chart_show(-1);
         }
+    } else {
+        if (layout_changed) {
+            screen_watchlist_apply_config();
+            for (int i = 0; i < g_ui_cfg.wl_count; i++) {
+                if (s_wl_cache[i].valid)
+                    screen_watchlist_update(i, s_wl_cache[i].price, s_wl_cache[i].change_pct);
+                if (s_series_valid[i] && load_series(i))
+                    screen_watchlist_update_series(i, s_series_tmp);
+            }
+        }
+        if (chart_flags_changed) {
+            chart_show(s_chart_idx);
+        }
     }
 
     if (!first) {
-        setUpduty(0xFF - g_ui_cfg.brightness);
+        if (old.brightness != g_ui_cfg.brightness) {
+            s_standby = false;
+            runtime_apply_live_brightness(g_ui_cfg.brightness, true);
+        }
         ui_dots_update();
-        if (!app_config_is_screen_active(g_current_scr)) ui_navigate_next();
+        if (s_pinned_scr >= 0 && !app_config_is_screen_active((ScreenIndex)s_pinned_scr)) s_pinned_scr = -1;
+        if (s_pinned_scr < 0 && !app_config_is_screen_active(g_current_scr)) ui_navigate_next();
         if (DBG) Serial.printf("[UI] Settings applied (generation %lu)\n", (unsigned long)s_ui_gen);
     }
+    return resumed_rotate;
+}
+
+static void set_hdr_status(const char* txt, uint32_t col, bool pulse) {
+    strncpy(s_hdr_status_txt, txt, sizeof(s_hdr_status_txt) - 1);
+    s_hdr_status_txt[sizeof(s_hdr_status_txt) - 1] = '\0';
+    ui_header_set_status(txt, col, pulse);
 }
 
 // Header status for the screen that is showing: LIVE only while the relevant market trades
 // and quotes keep arriving.
 static void update_status(unsigned long now_ms) {
-    if (!s_wifi_on) { ui_header_set_status("OFFLINE", COL_DOWN, false); return; }
+    if (!s_wifi_on) { set_hdr_status("OFFLINE", COL_DOWN, false); return; }
     if (g_current_scr == SCR_MACRO || g_current_scr == SCR_CALENDAR) {   // hourly data, no session
-        ui_header_set_status("ONLINE", COL_LABEL, false);
+        set_hdr_status("ONLINE", COL_LABEL, false);
         return;
     }
 
@@ -177,25 +215,25 @@ static void update_status(unsigned long now_ms) {
             for (int i = 0; i < g_ui_cfg.wl_count; i++)
                 if (s_wl_quote_ms[i] > last_quote) last_quote = s_wl_quote_ms[i];
         }
-    } else {   // SCR_MOVERS: US stocks
+    } else {   // SCR_MOVERS, SCR_HEATMAP: US stocks
         ses = market_session(MKT_US, t);
         last_quote = s_stock_quote_ms;
     }
 
-    if (needs_clock && t < 1700000000) { ui_header_set_status("SYNCING", COL_LABEL, false); return; }
+    if (needs_clock && t < 1700000000) { set_hdr_status("SYNCING", COL_LABEL, false); return; }
 
     switch (ses) {
         case SES_OPEN:
             if (last_quote != 0 && now_ms - last_quote < QUOTE_STALE_MS)
-                ui_header_set_status("LIVE", COL_UP, true);
+                set_hdr_status("LIVE", COL_UP, true);
             else if (last_quote == 0)
-                ui_header_set_status("LOADING", COL_LABEL, false);
+                set_hdr_status("LOADING", COL_LABEL, false);
             else
-                ui_header_set_status("DELAYED", COL_YELLOW, false);
+                set_hdr_status("DELAYED", COL_YELLOW, false);
             break;
-        case SES_PRE:   ui_header_set_status("PRE-MARKET", COL_YELLOW, false);  break;
-        case SES_AFTER: ui_header_set_status("AFTER-HOURS", COL_ORANGE, false); break;
-        default:        ui_header_set_status("MARKET CLOSED", COL_DIM, false);  break;
+        case SES_PRE:   set_hdr_status("PRE-MARKET", COL_YELLOW, false);  break;
+        case SES_AFTER: set_hdr_status("AFTER-HOURS", COL_ORANGE, false); break;
+        default:        set_hdr_status("MARKET CLOSED", COL_DIM, false);  break;
     }
 }
 
@@ -271,12 +309,68 @@ static void ui_consumer_task(void* p) {
 
         // Settings first, so the updates below are matched against the current watchlist
         if (app_config_generation() != s_ui_gen && example_lvgl_lock(-1)) {
-            ui_apply_config(false);
+            if (ui_apply_config(false)) s_last_rotate = millis();
             example_lvgl_unlock();
         }
 
         if (example_lvgl_lock(-1)) {
             unsigned long now = millis();
+
+            // ---- remote control commands from POST /api/v1/control ----
+            bool ctrl_handled = false;
+            if (runtime_take_standby_cleared()) {
+                s_standby = false;
+                s_last_rotate = now;
+                ctrl_handled = true;
+            }
+            ControlCmd cmd;
+            while (runtime_poll_control(cmd)) {
+                ctrl_handled = true;
+                switch (cmd.action) {
+                    case CTRL_NEXT:
+                        s_pinned_scr = -1;
+                        ui_navigate_next();
+                        s_last_rotate = now;
+                        break;
+                    case CTRL_PREV:
+                        s_pinned_scr = -1;
+                        ui_navigate_prev();
+                        s_last_rotate = now;
+                        break;
+                    case CTRL_GOTO:
+                        if (cmd.screen >= 0 && cmd.screen < SCR_COUNT) {
+                            ui_navigate_to((ScreenIndex)cmd.screen);
+                            s_last_rotate = now;
+                        }
+                        break;
+                    case CTRL_PAUSE:
+                        s_remote_paused = true;
+                        break;
+                    case CTRL_RESUME:
+                        s_remote_paused = false;
+                        s_last_rotate = now;
+                        break;
+                    case CTRL_PIN:
+                        s_pinned_scr = (cmd.screen >= 0 && cmd.screen < SCR_COUNT)
+                                       ? cmd.screen : (int8_t)g_current_scr;
+                        if (s_pinned_scr != (int8_t)g_current_scr) {
+                            ui_navigate_to((ScreenIndex)s_pinned_scr);
+                            s_last_rotate = now;
+                        }
+                        break;
+                    case CTRL_UNPIN:
+                        s_pinned_scr = -1;
+                        s_last_rotate = now;
+                        break;
+                    case CTRL_STANDBY: {
+                        s_standby = (cmd.flag < 0) ? !s_standby : (cmd.flag != 0);
+                        runtime_apply_live_brightness(s_standby ? 0 : g_ui_cfg.brightness, false);
+                        if (!s_standby) s_last_rotate = now;
+                        break;
+                    }
+                    default: break;
+                }
+            }
 
             for (int i = 0; i < g_ui_cfg.wl_count; i++) {
                 if (got_wl[i]) {
@@ -290,6 +384,7 @@ static void ui_consumer_task(void* p) {
             if (got_stock) {
                 got_stock = false;
                 if (s_nasdaq_count >= 2) screen_movers_update(s_nasdaq_cache, s_nasdaq_count);
+                if (s_nasdaq_count >= 1) screen_heatmap_update(s_nasdaq_cache, s_nasdaq_count);
             }
 
             for (int i = 0; i < g_ui_cfg.wl_count; i++) {
@@ -357,27 +452,37 @@ static void ui_consumer_task(void* p) {
                 if (need > rot_ms) rot_ms = need;
             }
 
+            const bool rot_active = g_ui_cfg.auto_rotate && !s_remote_paused && s_pinned_scr < 0 && !s_standby;
+
             // ---- header: clock + status + progress bar (1x/s, and right away when the screen changes) ----
-            if (now - s_last_clock >= 1000 || scr_changed) {
+            if (now - s_last_clock >= 1000 || scr_changed || ctrl_handled) {
                 if (now - s_last_clock >= 1000) {
                     s_last_clock = now;
                     ui_header_update_clock();
                     ui_header_status_tick();
                 }
                 update_status(now);
-                if (g_ui_cfg.auto_rotate && s_last_rotate > 0 && rot_ms > 0) {
+                uint16_t rem_sec = 0;
+                if (rot_active && s_last_rotate > 0 && rot_ms > 0) {
                     unsigned long el = now - s_last_rotate;
                     uint8_t pct = (el >= rot_ms) ? 100 : (uint8_t)(el * 100UL / rot_ms);
+                    rem_sec = (el >= rot_ms) ? 0 : (uint16_t)((rot_ms - el + 999UL) / 1000UL);
                     ui_header_set_progress(pct);
                 } else {
                     ui_header_set_progress(0);
                 }
+                const char* chart_sym = (s_chart_idx >= 0 && s_chart_idx < g_ui_cfg.wl_count)
+                                        ? g_ui_cfg.wl[s_chart_idx].symbol : "";
+                runtime_set_ui_state(g_current_scr, g_ui_cfg.auto_rotate != 0,
+                                     s_remote_paused || !g_ui_cfg.auto_rotate,
+                                     s_pinned_scr, s_standby, rem_sec, chart_sym,
+                                     s_hdr_status_txt, s_wifi_on);
             }
 
             // ---- auto rotation ----
             if (s_last_rotate == 0) {
                 s_last_rotate = now;
-            } else if (g_ui_cfg.auto_rotate && (now - s_last_rotate >= rot_ms)) {
+            } else if (rot_active && (now - s_last_rotate >= rot_ms)) {
                 s_last_rotate = now;
                 ui_navigate_next();
             }
@@ -426,6 +531,7 @@ void setup() {
     else                               Serial.println(" connecting in background...");
 
     app_config_init();           // settings + theme colours: must run before any UI is built
+    runtime_state_init();
     data_manager_init();
     fetch_macro_init();
     fetch_calendar_init();
@@ -450,12 +556,14 @@ void setup() {
         ui_register_screen(SCR_MACRO,     screen_macro_create());
         ui_register_screen(SCR_CALENDAR,  screen_calendar_create());
         ui_register_screen(SCR_MOVERS,    screen_movers_create());
+        ui_register_screen(SCR_HEATMAP,   screen_heatmap_create());
         ui_register_screen(SCR_CHART,     screen_chart_create());
 
         ui_set_screen_title(SCR_WATCHLIST, "WATCHLIST");
         ui_set_screen_title(SCR_MACRO,     "MACRO");
         ui_set_screen_title(SCR_CALENDAR,  "ECONOMIC CALENDAR");
         ui_set_screen_title(SCR_MOVERS,    "NASDAQ MOVERS");
+        ui_set_screen_title(SCR_HEATMAP,   "NASDAQ HEATMAP");
         ui_set_screen_badge(SCR_CALENDAR,  "US \xC2\xB7 MED + HIGH", COL_YELLOW);
         chart_show(-1);   // placeholders + "WAITING FOR DATA"
 

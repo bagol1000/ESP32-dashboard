@@ -3,34 +3,55 @@
 #include "esp_heap_caps.h"
 #include "widget_sparkline.h"
 
+struct SparkState {
+    void*    buf;
+    uint32_t bg_hex;
+};
+
 static void on_sparkline_delete(lv_event_t* e) {
     lv_obj_t* cv = lv_event_get_target(e);
-    void* buf = lv_obj_get_user_data(cv);
-    if (buf) {
+    SparkState* st = (SparkState*)lv_obj_get_user_data(cv);
+    if (st) {
         lv_obj_set_user_data(cv, NULL);
-        heap_caps_free(buf);
+        if (st->buf) heap_caps_free(st->buf);
+        lv_mem_free(st);
     }
 }
 
 lv_obj_t* sparkline_create(lv_obj_t* parent, lv_coord_t w, lv_coord_t h) {
     lv_obj_t* cv = lv_canvas_create(parent);
-    lv_obj_set_user_data(cv, NULL);
+    SparkState* st = (SparkState*)lv_mem_alloc(sizeof(SparkState));
+    if (st) {
+        st->buf    = NULL;
+        st->bg_hex = COL_BG;
+    }
+    lv_obj_set_user_data(cv, st);
     lv_obj_add_event_cb(cv, on_sparkline_delete, LV_EVENT_DELETE, NULL);
     sparkline_resize(cv, w, h);
-    if (!lv_obj_get_user_data(cv) && w > 0 && h > 0) {
+    if ((!st || !st->buf) && w > 0 && h > 0) {
         lv_obj_set_size(cv, w, h);
     }
     return cv;
 }
 
+void sparkline_set_bg(lv_obj_t* cv, uint32_t bg_hex) {
+    if (!cv) return;
+    SparkState* st = (SparkState*)lv_obj_get_user_data(cv);
+    if (st) st->bg_hex = bg_hex;
+}
+
 void sparkline_resize(lv_obj_t* cv, lv_coord_t w, lv_coord_t h) {
     if (!cv || w <= 0 || h <= 0) return;
 
+    SparkState* st = (SparkState*)lv_obj_get_user_data(cv);
+    if (!st) return;
+    const uint32_t bg_hex = st->bg_hex;
+
     lv_img_dsc_t* img = lv_canvas_get_img(cv);
-    void* old_buf = lv_obj_get_user_data(cv);
+    void* old_buf = st->buf;
     if (old_buf && img && img->data == old_buf &&
         img->header.w == (uint32_t)w && img->header.h == (uint32_t)h) {
-        lv_canvas_fill_bg(cv, lv_color_hex(COL_BG), LV_OPA_COVER);
+        lv_canvas_fill_bg(cv, lv_color_hex(bg_hex), LV_OPA_COVER);
         lv_obj_invalidate(cv);
         return;
     }
@@ -43,10 +64,10 @@ void sparkline_resize(lv_obj_t* cv, lv_coord_t w, lv_coord_t h) {
     }
 
     lv_canvas_set_buffer(cv, new_buf, w, h, LV_IMG_CF_TRUE_COLOR);
-    lv_obj_set_user_data(cv, new_buf);
+    st->buf = new_buf;
     if (old_buf) heap_caps_free(old_buf);
 
-    lv_canvas_fill_bg(cv, lv_color_hex(COL_BG), LV_OPA_COVER);
+    lv_canvas_fill_bg(cv, lv_color_hex(bg_hex), LV_OPA_COVER);
     lv_obj_invalidate(cv);
 }
 
@@ -58,7 +79,10 @@ void sparkline_set_data(lv_obj_t* cv, const CandleSeries* s, int trend_dir) {
     const lv_coord_t h = img->header.h;
     if (w <= 0 || h <= 0) return;
 
-    lv_canvas_fill_bg(cv, lv_color_hex(COL_BG), LV_OPA_COVER);
+    SparkState* st = (SparkState*)lv_obj_get_user_data(cv);
+    const uint32_t bg_hex = st ? st->bg_hex : COL_BG;
+
+    lv_canvas_fill_bg(cv, lv_color_hex(bg_hex), LV_OPA_COVER);
     if (!s || !s->valid || s->count < 2 || w < 8 || h < 10) {
         lv_obj_invalidate(cv);
         return;
@@ -98,17 +122,16 @@ void sparkline_set_data(lv_obj_t* cv, const CandleSeries* s, int trend_dir) {
     else                    trend_hex = (s->k[n - 1].c >= s->k[0].c) ? COL_UP : COL_DOWN;
 
     const lv_color_t col_trend = lv_color_hex(trend_hex);
-    lv_color_t* px = (lv_color_t*)lv_obj_get_user_data(cv);
-    if (!px) px = (lv_color_t*)img->data;
+    lv_color_t* px = (st && st->buf) ? (lv_color_t*)st->buf : (lv_color_t*)img->data;
 
     // 1) Vertical gradient area fill under the curve (~32% intensity at curve decaying to 0% at bottom).
     // Precompute a 65-entry opaque RGB565 lookup table in integer math (no LVGL alpha blending).
     const int tr = (int)((trend_hex >> 16) & 0xFF);
     const int tg = (int)((trend_hex >>  8) & 0xFF);
     const int tb = (int)( trend_hex        & 0xFF);
-    const int br = (int)((COL_BG >> 16) & 0xFF);
-    const int bg = (int)((COL_BG >>  8) & 0xFF);
-    const int bb = (int)( COL_BG        & 0xFF);
+    const int br = (int)((bg_hex >> 16) & 0xFF);
+    const int bg = (int)((bg_hex >>  8) & 0xFF);
+    const int bb = (int)( bg_hex        & 0xFF);
 
     lv_color_t grad_lut[65];
     for (int k = 0; k <= 64; k++) {

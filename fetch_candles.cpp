@@ -43,6 +43,11 @@ void fetch_candles_configure(const AppSettings& cfg) {
     xSemaphoreGive(s_mux);
 }
 
+void fetch_candles_mark_all_due() {
+    const unsigned long now = millis();
+    for (int i = 0; i < WL_MAX; i++) s_due[i] = now;
+}
+
 bool get_cached_candles(int idx, CandleSeries& out) {
     if (idx < 0 || idx >= WL_MAX || !s_mux) return false;
     xSemaphoreTake(s_mux, portMAX_DELAY);

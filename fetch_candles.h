@@ -10,6 +10,8 @@ struct AppSettings;
 void        fetch_candles_init();
 // Data task only: adopt a new watchlist / interval. Clears the cache, everything becomes due.
 void        fetch_candles_configure(const AppSettings& cfg);
+// Data task only: mark all series due immediately without clearing cached data.
+void        fetch_candles_mark_all_due();
 FetchResult fetch_candles(int idx);                       // fetch + cache one series, updates schedule
 bool        get_cached_candles(int idx, CandleSeries& out);  // false if idx invalid or never fetched
 int         candles_next_due(unsigned long now_ms);       // index of a series due for refresh, or -1

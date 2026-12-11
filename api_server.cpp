@@ -6,6 +6,7 @@
 #include <cstring>
 #include "api_server.h"
 #include "app_config.h"
+#include "runtime_state.h"
 #include "secrets.h"
 
 static WebServer s_server(API_PORT);
@@ -65,6 +66,14 @@ static void config_to_json(const AppSettings& c, JsonDocument& doc) {
     JsonObject chart = doc["chart"].to<JsonObject>();
     chart["interval"]  = c.interval;
     chart["dwell_sec"] = c.chart_dwell_sec;
+    chart["ema9"]      = (c.chart_flags & CHART_FLAG_EMA9) != 0;
+    chart["ema20"]     = (c.chart_flags & CHART_FLAG_EMA20) != 0;
+    chart["rsi14"]     = (c.chart_flags & CHART_FLAG_RSI14) != 0;
+    chart["volume"]    = (c.chart_flags & CHART_FLAG_VOLUME) != 0;
+
+    JsonObject wll = doc["watchlist_layout"].to<JsonObject>();
+    wll["density"] = c.wl_density;
+    wll["style"]   = APP_WL_STYLES[c.wl_style < WL_STYLE_COUNT ? c.wl_style : 0];
 
     JsonArray wl = doc["watchlist"].to<JsonArray>();
     for (int i = 0; i < c.wl_count; i++) {
@@ -81,6 +90,11 @@ static void config_to_json(const AppSettings& c, JsonDocument& doc) {
     for (int i = 0; i < THEME_COUNT; i++) a.add(APP_THEMES[i]);
     a = opt["transitions"].to<JsonArray>();
     for (int i = 0; i < TRANS_COUNT; i++) a.add(APP_TRANSITIONS[i]);
+    a = opt["watchlist_densities"].to<JsonArray>();
+    static const uint8_t densities[] = {0, 1, 2, 4, 6, 8};
+    for (unsigned i = 0; i < sizeof(densities); i++) a.add(densities[i]);
+    a = opt["watchlist_styles"].to<JsonArray>();
+    for (int i = 0; i < WL_STYLE_COUNT; i++) a.add(APP_WL_STYLES[i]);
     opt["watchlist_max"] = WL_MAX;
 }
 
@@ -140,6 +154,33 @@ static const char* json_to_config(JsonDocument& doc, AppSettings& c) {
             const int v = ch["dwell_sec"] | -1;
             if (v < 2 || v > 60) return "chart.dwell_sec must be 2..60";
             c.chart_dwell_sec = (uint8_t)v;
+        }
+        auto parse_flag = [&](const char* key, uint8_t bit) -> const char* {
+            if (ch[key].isNull()) return NULL;
+            if (!ch[key].is<bool>()) return "chart indicator flags must be true or false";
+            if (ch[key].as<bool>()) c.chart_flags |= bit;
+            else                    c.chart_flags &= (uint8_t)~bit;
+            return NULL;
+        };
+        const char* fe = NULL;
+        if ((fe = parse_flag("ema9",   CHART_FLAG_EMA9)))   return fe;
+        if ((fe = parse_flag("ema20",  CHART_FLAG_EMA20)))  return fe;
+        if ((fe = parse_flag("rsi14",  CHART_FLAG_RSI14)))  return fe;
+        if ((fe = parse_flag("volume", CHART_FLAG_VOLUME))) return fe;
+    }
+    if (!doc["watchlist_layout"].isNull()) {
+        JsonObject wll = doc["watchlist_layout"];
+        if (wll.isNull()) return "watchlist_layout must be an object";
+        if (!wll["density"].isNull()) {
+            const int d = wll["density"] | -1;
+            if (d != 0 && d != 1 && d != 2 && d != 4 && d != 6 && d != 8)
+                return "watchlist_layout.density must be 0, 1, 2, 4, 6 or 8";
+            c.wl_density = (uint8_t)d;
+        }
+        if (!wll["style"].isNull()) {
+            const int i = index_of(APP_WL_STYLES, WL_STYLE_COUNT, wll["style"] | "");
+            if (i < 0) return "unknown watchlist_layout.style";
+            c.wl_style = (uint8_t)i;
         }
     }
     if (!doc["watchlist"].isNull()) {
@@ -213,6 +254,141 @@ static void handle_post_config() {
     if (restart) s_restart_pending = true;
 }
 
+static void handle_status() {
+    if (!authorized()) return;
+    RuntimeStatus st;
+    runtime_get_status(st);
+    const unsigned long now = millis();
+
+    JsonDocument doc;
+    const uint8_t scr = st.current_screen < SCR_COUNT ? st.current_screen : 0;
+    doc["current_screen"]      = APP_SCREEN_NAMES[scr];
+    doc["screen_index"]        = scr;
+    doc["auto_rotate"]         = st.auto_rotate;
+    doc["paused"]              = st.paused;
+    if (st.pinned_screen >= 0 && st.pinned_screen < SCR_COUNT)
+        doc["pinned"]          = APP_SCREEN_NAMES[st.pinned_screen];
+    else
+        doc["pinned"]          = nullptr;
+    doc["standby"]             = st.standby;
+    doc["brightness_live"]     = st.brightness_live;
+    doc["dwell_remaining_sec"] = st.dwell_remaining_sec;
+    doc["chart_symbol"]        = st.chart_symbol;
+    doc["header_status"]       = st.header_status;
+    doc["wifi_connected"]      = st.wifi_connected;
+    doc["rssi"]                = WiFi.RSSI();
+    doc["generation"]          = app_config_generation();
+
+    JsonObject loading = doc["loading"].to<JsonObject>();
+    loading["watchlist"] = st.loading_watchlist;
+    loading["movers"]    = st.loading_movers;
+
+    JsonArray wl = doc["watchlist"].to<JsonArray>();
+    for (int i = 0; i < st.wl_count && i < WL_MAX; i++) {
+        const WlSlotStatus& s = st.wl[i];
+        JsonObject e = wl.add<JsonObject>();
+        e["symbol"]     = s.symbol;
+        e["type"]       = s.kind == KIND_CRYPTO ? "crypto" : "stock";
+        e["market"]     = market_name((Market)s.market);
+        e["price"]      = s.has_quote ? s.price : 0.0f;
+        e["change_pct"] = s.has_quote ? s.change_pct : 0.0f;
+        const char* err_name = fetch_result_name((FetchResult)s.last_err);
+        if (s.has_quote)      e["status"] = "ok";
+        else if (err_name)    e["status"] = "error";
+        else                  e["status"] = "loading";
+        if (err_name)         e["error"]  = err_name;
+        else                  e["error"]  = nullptr;
+        if (s.has_quote && s.quote_ms > 0)
+            e["age_sec"] = (uint32_t)((now - s.quote_ms) / 1000UL);
+        else
+            e["age_sec"] = nullptr;
+        e["candles_ok"] = s.candles_ok;
+    }
+
+    send_json(200, doc);
+}
+
+static void handle_control() {
+    if (!authorized()) return;
+    if (!s_server.hasArg("plain")) { send_error(400, "missing JSON body"); return; }
+
+    JsonDocument in;
+    if (deserializeJson(in, s_server.arg("plain"))) { send_error(400, "invalid JSON"); return; }
+    if (!in.is<JsonObject>()) { send_error(400, "body must be a JSON object"); return; }
+
+    bool did_any = false;
+
+    if (!in["brightness"].isNull()) {
+        if (!in["brightness"].is<int>()) { send_error(400, "brightness must be 0..255"); return; }
+        const int v = in["brightness"].as<int>();
+        if (v < 0 || v > 255) { send_error(400, "brightness must be 0..255"); return; }
+        runtime_apply_live_brightness((uint8_t)v, true);
+        did_any = true;
+    }
+
+    if (!in["action"].isNull()) {
+        const char* act = in["action"] | "";
+        ControlCmd cmd = {CTRL_NONE, -1, -1};
+
+        if (strcmp(act, "next") == 0)         cmd.action = CTRL_NEXT;
+        else if (strcmp(act, "prev") == 0)    cmd.action = CTRL_PREV;
+        else if (strcmp(act, "pause") == 0)   cmd.action = CTRL_PAUSE;
+        else if (strcmp(act, "resume") == 0)  cmd.action = CTRL_RESUME;
+        else if (strcmp(act, "unpin") == 0)   cmd.action = CTRL_UNPIN;
+        else if (strcmp(act, "refresh") == 0) cmd.action = CTRL_REFRESH;
+        else if (strcmp(act, "goto") == 0) {
+            const int idx = index_of(APP_SCREEN_NAMES, SCR_COUNT, in["screen"] | "");
+            if (idx < 0) { send_error(400, "goto requires valid screen name"); return; }
+            cmd.action = CTRL_GOTO;
+            cmd.screen = (int8_t)idx;
+        } else if (strcmp(act, "pin") == 0) {
+            cmd.action = CTRL_PIN;
+            if (!in["screen"].isNull()) {
+                const int idx = index_of(APP_SCREEN_NAMES, SCR_COUNT, in["screen"] | "");
+                if (idx < 0) { send_error(400, "unknown screen name"); return; }
+                cmd.screen = (int8_t)idx;
+            }
+        } else if (strcmp(act, "standby") == 0) {
+            cmd.action = CTRL_STANDBY;
+            if (!in["on"].isNull()) {
+                if (!in["on"].is<bool>()) { send_error(400, "on must be true or false"); return; }
+                cmd.flag = in["on"].as<bool>() ? 1 : 0;
+            }
+        } else {
+            send_error(400, "unknown action");
+            return;
+        }
+
+        if (cmd.action == CTRL_REFRESH) {
+            runtime_request_refresh();
+        } else {
+            runtime_send_control(cmd);
+        }
+        did_any = true;
+    }
+
+    if (!did_any) { send_error(400, "specify action and/or brightness"); return; }
+
+    // Brief yield so ui_consumer_task can reflect fast state changes when idle
+    vTaskDelay(pdMS_TO_TICKS(20));
+
+    RuntimeStatus st;
+    runtime_get_status(st);
+    const uint8_t scr = st.current_screen < SCR_COUNT ? st.current_screen : 0;
+
+    JsonDocument out;
+    out["ok"]              = true;
+    out["current_screen"]  = APP_SCREEN_NAMES[scr];
+    out["paused"]          = st.paused;
+    if (st.pinned_screen >= 0 && st.pinned_screen < SCR_COUNT)
+        out["pinned"]      = APP_SCREEN_NAMES[st.pinned_screen];
+    else
+        out["pinned"]      = nullptr;
+    out["standby"]         = st.standby;
+    out["brightness_live"] = st.brightness_live;
+    send_json(200, out);
+}
+
 static void handle_restart() {
     if (!authorized()) return;
     JsonDocument doc;
@@ -243,6 +419,8 @@ static void task_api(void* p) {
     s_server.on("/api/v1/info",    HTTP_GET,  handle_info);
     s_server.on("/api/v1/config",  HTTP_GET,  handle_get_config);
     s_server.on("/api/v1/config",  HTTP_POST, handle_post_config);
+    s_server.on("/api/v1/status",  HTTP_GET,  handle_status);
+    s_server.on("/api/v1/control", HTTP_POST, handle_control);
     s_server.on("/api/v1/restart", HTTP_POST, handle_restart);
     s_server.onNotFound(handle_not_found);
     s_server.begin();

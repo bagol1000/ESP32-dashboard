@@ -332,6 +332,23 @@ void ui_show_screen(ScreenIndex idx) {
     ui_header_set_progress(0);
 }
 
+static void navigate_load(ScreenIndex idx, bool forward) {
+    if (idx >= SCR_COUNT || !g_screens[idx] || idx == g_current_scr) return;
+    lv_scr_load_anim_t anim = forward ? LV_SCR_LOAD_ANIM_MOVE_LEFT : LV_SCR_LOAD_ANIM_MOVE_RIGHT;
+    uint32_t ms = SLIDE_MS;
+    if (g_ui_cfg.transition == TRANS_FADE)      { anim = LV_SCR_LOAD_ANIM_FADE_ON; ms = FADE_MS; }
+    else if (g_ui_cfg.transition == TRANS_NONE) { anim = LV_SCR_LOAD_ANIM_NONE;    ms = 0; }
+    s_anim_busy  = (ms > 0);
+    s_anim_start = millis();
+    s_anim_guard = ms + 120;
+    lv_scr_load_anim(g_screens[idx], anim, ms, 0, false);
+    g_current_scr = idx;
+    apply_header_for(g_current_scr);
+    ui_dots_update();
+    ui_header_set_progress(0);
+    if (DBG) Serial.printf("[UI] -> screen %d\n", (int)idx);
+}
+
 void ui_navigate_next() {
     if (s_anim_busy && (millis() - s_anim_start < s_anim_guard)) return;
     int start = (int)g_current_scr;
@@ -339,22 +356,30 @@ void ui_navigate_next() {
         int idx = (start + i) % SCR_COUNT;
         if (idx == start) continue;
         if (g_screens[idx] && app_config_is_screen_active((ScreenIndex)idx)) {
-            lv_scr_load_anim_t anim = LV_SCR_LOAD_ANIM_MOVE_LEFT;
-            uint32_t ms = SLIDE_MS;
-            if (g_ui_cfg.transition == TRANS_FADE)      { anim = LV_SCR_LOAD_ANIM_FADE_ON; ms = FADE_MS; }
-            else if (g_ui_cfg.transition == TRANS_NONE) { anim = LV_SCR_LOAD_ANIM_NONE;    ms = 0; }
-            s_anim_busy  = (ms > 0);
-            s_anim_start = millis();
-            s_anim_guard = ms + 120;
-            lv_scr_load_anim(g_screens[idx], anim, ms, 0, false);
-            g_current_scr = (ScreenIndex)idx;
-            apply_header_for(g_current_scr);
-            ui_dots_update();
-            ui_header_set_progress(0);
-            if (DBG) Serial.printf("[UI] -> screen %d\n", idx);
+            navigate_load((ScreenIndex)idx, true);
             return;
         }
     }
+}
+
+void ui_navigate_prev() {
+    if (s_anim_busy && (millis() - s_anim_start < s_anim_guard)) return;
+    int start = (int)g_current_scr;
+    for (int i = 1; i <= SCR_COUNT; i++) {
+        int idx = (start - i + SCR_COUNT) % SCR_COUNT;
+        if (idx == start) continue;
+        if (g_screens[idx] && app_config_is_screen_active((ScreenIndex)idx)) {
+            navigate_load((ScreenIndex)idx, false);
+            return;
+        }
+    }
+}
+
+void ui_navigate_to(ScreenIndex idx) {
+    if (s_anim_busy && (millis() - s_anim_start < s_anim_guard)) return;
+    if (idx >= SCR_COUNT || !g_screens[idx] || idx == g_current_scr) return;
+    const bool forward = ((int)idx > (int)g_current_scr);
+    navigate_load(idx, forward);
 }
 
 void ui_anim_tick() {

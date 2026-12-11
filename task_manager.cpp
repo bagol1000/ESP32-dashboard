@@ -6,6 +6,7 @@
 #include "fetch_calendar.h"
 #include "fetch_candles.h"
 #include "app_config.h"
+#include "runtime_state.h"
 #include "secrets.h"
 
 QueueHandle_t g_data_queue = NULL;
@@ -29,16 +30,36 @@ static bool          s_fill_movers    = true;    // on boot: fill remaining NASD
 static bool is_due(unsigned long now, unsigned long due) { return (long)(now - due) >= 0; }
 static bool config_changed() { return app_config_generation() != s_cfg_gen; }
 
-// Adopt the current settings: new watchlist / interval -> refetch watchlist & charts right away.
-static void load_config() {
+// Adopt the current settings: only refetch watchlist & charts when symbols or interval changed.
+static void load_config(bool first) {
+    const AppSettings prev = s_cfg;
     s_cfg_gen = app_config_generation();
     app_config_get(s_cfg);
-    fetch_candles_configure(s_cfg);
-    const unsigned long now = millis();
-    s_due_quotes = now;
-    s_due_stocks = now;
-    s_fill_watchlist = true;
-    if (DBG) Serial.printf("[TaskData] Config applied: %d symbols, interval %s\n", s_cfg.wl_count, s_cfg.interval);
+
+    const bool data_changed = first ||
+        prev.wl_count != s_cfg.wl_count ||
+        memcmp(prev.wl, s_cfg.wl, sizeof(prev.wl)) != 0 ||
+        strcmp(prev.interval, s_cfg.interval) != 0;
+
+    if (data_changed) {
+        fetch_candles_configure(s_cfg);
+        runtime_state_reset_watchlist(s_cfg);
+        const unsigned long now = millis();
+        s_due_quotes = now;
+        s_due_stocks = now;
+        s_fill_watchlist = true;
+        runtime_set_loading(s_fill_watchlist, s_fill_movers);
+        if (DBG) Serial.printf("[TaskData] Config applied: %d symbols, interval %s\n", s_cfg.wl_count, s_cfg.interval);
+    }
+}
+
+static int find_wl_us_stock(const char* sym) {
+    for (int i = 0; i < s_cfg.wl_count; i++) {
+        if (s_cfg.wl[i].kind == KIND_STOCK && s_cfg.wl[i].market == MKT_US &&
+            strcmp(s_cfg.wl[i].symbol, sym) == 0)
+            return i;
+    }
+    return -1;
 }
 
 static void send_asset(DataMsgType type, const AssetData& d) {
@@ -52,7 +73,9 @@ static void send_asset(DataMsgType type, const AssetData& d) {
 static bool run_due_candles() {
     int idx = candles_next_due(millis());
     if (idx < 0) return false;
-    if (fetch_candles(idx) == FETCH_OK) {
+    const bool ok = (fetch_candles(idx) == FETCH_OK);
+    if (idx < s_cfg.wl_count) runtime_report_candles(idx, s_cfg.wl[idx].symbol, ok);
+    if (ok) {
         DataMessage m;
         m.type = MSG_CANDLES;
         m.payload.index = idx;
@@ -101,25 +124,34 @@ static void fill_watchlist() {
 
         if (fetch_candles(i) == FETCH_OK) {
             candle_ok[i] = true;
+            runtime_report_candles(i, e.symbol, true);
             DataMessage m;
             m.type = MSG_CANDLES;
             m.payload.index = i;
             task_manager_send(m, 50);
+        } else {
+            runtime_report_candles(i, e.symbol, false);
         }
 
         AssetData d;
+        memset(&d, 0, sizeof(d));
         if (e.kind == KIND_CRYPTO) {
             char pair[WL_SYMBOL_LEN + 5];
             snprintf(pair, sizeof(pair), "%sUSDT", e.symbol);
-            if (fetch_crypto(pair, e.symbol, d) == FETCH_OK) send_asset(MSG_CRYPTO, d);
+            const FetchResult fr = fetch_crypto(pair, e.symbol, d);
+            runtime_report_quote(i, e.symbol, &d, fr, millis());
+            if (fr == FETCH_OK) send_asset(MSG_CRYPTO, d);
         } else if (e.market != MKT_US) {
-            if (fetch_yahoo_quote(e.symbol, d) == FETCH_OK) send_asset(MSG_CRYPTO, d);
+            const FetchResult fr = fetch_yahoo_quote(e.symbol, d);
+            runtime_report_quote(i, e.symbol, &d, fr, millis());
+            if (fr == FETCH_OK) send_asset(MSG_CRYPTO, d);
         } else {
             // Finnhub: keep the 60 req/min spacing (the chart fetch above usually covers it)
             const unsigned long elapsed = millis() - s_t_finnhub;
             if (elapsed < FINNHUB_SPACING_MS) vTaskDelay(pdMS_TO_TICKS(FINNHUB_SPACING_MS - elapsed));
             const FetchResult fr = fetch_stock(e.symbol, d);
             s_t_finnhub = millis();
+            runtime_report_quote(i, e.symbol, &d, fr, millis());
             if (fr == FETCH_OK) send_asset(MSG_STOCK, d);
         }
     }
@@ -130,6 +162,7 @@ static void fill_watchlist() {
         if (WiFi.status() != WL_CONNECTED) return;
         vTaskDelay(pdMS_TO_TICKS(200));
         if (fetch_candles(i) == FETCH_OK) {
+            runtime_report_candles(i, s_cfg.wl[i].symbol, true);
             DataMessage m;
             m.type = MSG_CANDLES;
             m.payload.index = i;
@@ -139,6 +172,7 @@ static void fill_watchlist() {
 
     if (config_changed()) return;   // new settings arrived meanwhile: start over with them
     s_fill_watchlist = false;
+    runtime_set_loading(s_fill_watchlist, s_fill_movers);
     s_due_quotes = millis() + FETCH_CRYPTO_MS;
     if (DBG) Serial.printf("[TaskData] Watchlist & charts filled, heap=%dKB\n", ESP.getFreeHeap() / 1024);
 }
@@ -150,10 +184,19 @@ static void task_data(void* p) {
     vTaskDelay(pdMS_TO_TICKS(2000));   // let connection stabilize
 
     if (DBG) Serial.printf("[TaskData] Started, heap=%dKB\n", ESP.getFreeHeap() / 1024);
-    load_config();
+    load_config(true);
 
     for (;;) {
-        if (config_changed()) load_config();
+        if (config_changed()) load_config(false);
+        if (runtime_take_refresh_request()) {
+            const unsigned long now = millis();
+            s_due_quotes = now;
+            s_due_stocks = now;
+            fetch_candles_mark_all_due();
+            s_fill_watchlist = true;
+            runtime_set_loading(s_fill_watchlist, s_fill_movers);
+            if (DBG) Serial.println("[TaskData] Manual refresh requested");
+        }
 
         if (WiFi.status() != WL_CONNECTED) {
             vTaskDelay(pdMS_TO_TICKS(1000));
@@ -202,6 +245,7 @@ static void task_data(void* p) {
             }
             if (!config_changed()) {
                 s_fill_movers = false;
+                runtime_set_loading(s_fill_watchlist, s_fill_movers);
                 s_due_stocks = millis() + FETCH_STOCKS_MS;
                 s_due_quotes = millis() + FETCH_CRYPTO_MS;
                 if (DBG) Serial.printf("[TaskData] Initial load complete, heap=%dKB\n", ESP.getFreeHeap() / 1024);
@@ -227,6 +271,7 @@ static void task_data(void* p) {
                 } else {
                     continue;
                 }
+                runtime_report_quote(i, e.symbol, &d, fr, millis());
                 if (fr == FETCH_OK) send_asset(MSG_CRYPTO, d);
                 vTaskDelay(pdMS_TO_TICKS(100));
             }
@@ -240,8 +285,11 @@ static void task_data(void* p) {
             for (int i = 0; i < n && !config_changed(); i++) {
                 pace_finnhub();
                 AssetData d;
+                memset(&d, 0, sizeof(d));
                 FetchResult fr = fetch_stock(s_burst[i], d);
                 s_t_finnhub = millis();   // spacing counts from the end of the request
+                const int wli = find_wl_us_stock(s_burst[i]);
+                if (wli >= 0) runtime_report_quote(wli, s_burst[i], &d, fr, s_t_finnhub);
                 if (fr == FETCH_OK) send_asset(MSG_STOCK, d);
             }
             // next burst is timed from the end of this one, so bursts never run back-to-back

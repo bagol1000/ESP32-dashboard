@@ -6,7 +6,10 @@
 // data changes, so every later redraw of the tile is a plain image blit.
 lv_obj_t* sparkline_create(lv_obj_t* parent, lv_coord_t w, lv_coord_t h);
 
-// Reallocates the PSRAM canvas buffer when size changes (skips realloc if unchanged) and clears to COL_BG.
+// Sets the opaque background colour used when clearing and blending the gradient area fill.
+void sparkline_set_bg(lv_obj_t* cv, uint32_t bg_hex);
+
+// Reallocates the PSRAM canvas buffer when size changes (skips realloc if unchanged) and clears to bg.
 void sparkline_resize(lv_obj_t* cv, lv_coord_t w, lv_coord_t h);
 
 // Redraws from the series closes with gradient area fill, 2 px dashed baseline, 2 px line, and end dot.

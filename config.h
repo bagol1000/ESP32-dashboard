@@ -39,6 +39,7 @@ struct UiPalette {
     uint32_t orange;
     uint32_t lightgreen;
     uint32_t ema;           // warm amber for EMA9 overlay on candlestick chart
+    uint32_t ema20;         // cool cyan for EMA20 overlay on candlestick chart
     uint32_t warn_bg;       // pre-mixed yellow pill background
     uint32_t orange_bg;     // pre-mixed orange pill background
     uint32_t up;            // theme-dependent positive colour
@@ -66,6 +67,7 @@ extern UiPalette g_pal;
 #define COL_ORANGE      (g_pal.orange)
 #define COL_LIGHTGREEN  (g_pal.lightgreen)
 #define COL_EMA         (g_pal.ema)
+#define COL_EMA20       (g_pal.ema20)
 #define COL_WARN_BG     (g_pal.warn_bg)
 #define COL_ORANGE_BG   (g_pal.orange_bg)
 #define COL_UP          (g_pal.up)
@@ -106,7 +108,7 @@ extern UiPalette g_pal;
 #define TASK_WIFI_STACK     4096
 
 // bumped on screen-layout or AppSettings changes - forces NVS reset
-#define FIRMWARE_NVS_VER    15
+#define FIRMWARE_NVS_VER    16
 
 #define DBG true
 
@@ -115,8 +117,9 @@ enum ScreenIndex {
     SCR_MACRO     = 1,
     SCR_CALENDAR  = 2,
     SCR_MOVERS    = 3,
-    SCR_CHART     = 4,
-    SCR_COUNT     = 5
+    SCR_HEATMAP   = 4,
+    SCR_CHART     = 5,
+    SCR_COUNT     = 6
 };
 
 enum AssetType  { ASSET_CRYPTO = 0, ASSET_STOCK = 1 };

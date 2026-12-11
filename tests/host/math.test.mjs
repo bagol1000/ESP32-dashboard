@@ -194,4 +194,142 @@ test('VIX piecewise-linear scale places zone boundaries at 1/3 and 2/3', () => {
   assert.equal(vixNorm(95), 1);
 });
 
+// ---- widget_candles.cpp: EMA(9) / EMA(20) overlay ----
+function emaSeries(closes, period) {
+  if (!closes.length) return [];
+  const alpha = 2 / (period + 1);
+  const out = [closes[0]];
+  let ema = closes[0];
+  for (let i = 1; i < closes.length; i++) {
+    ema = alpha * closes[i] + (1 - alpha) * ema;
+    out.push(ema);
+  }
+  return out;
+}
+
+test('emaSeries seeds at closes[0], preserves constants, and EMA(9) leads EMA(20)', () => {
+  assert.deepEqual(emaSeries([], 9), []);
+  assert.deepEqual(emaSeries([42], 20), [42]);
+
+  const flat = Array(25).fill(105.5);
+  for (const p of [9, 20]) {
+    const res = emaSeries(flat, p);
+    assert.equal(res.length, flat.length);
+    for (const v of res) assert.ok(Math.abs(v - 105.5) < 1e-12);
+  }
+
+  // Exact single-step smoothing factors: 2/(9+1)=0.2, 2/(20+1)=2/21
+  assert.ok(Math.abs(emaSeries([100, 110], 9)[1] - 102) < 1e-12);
+  assert.ok(Math.abs(emaSeries([100, 121], 20)[1] - 102) < 1e-12);
+
+  // Step jump: EMA(9) responds faster than EMA(20), both rise monotonically toward 200
+  const step = [100, ...Array(30).fill(200)];
+  const e9 = emaSeries(step, 9);
+  const e20 = emaSeries(step, 20);
+  assert.equal(e9[0], 100);
+  assert.equal(e20[0], 100);
+  for (let i = 1; i < step.length; i++) {
+    assert.ok(e9[i] > e9[i - 1], `EMA9 rising at ${i}`);
+    assert.ok(e20[i] > e20[i - 1], `EMA20 rising at ${i}`);
+    assert.ok(e9[i] > e20[i], `EMA9 faster than EMA20 at ${i}`);
+    assert.ok(e9[i] < 200 && e20[i] < 200);
+  }
+});
+
+// ---- screen_chart.cpp: compute_rsi14() ----
+function rsi14(closes) {
+  if (closes.length < 15) return -1;
+  let gain = 0, loss = 0;
+  for (let i = 1; i <= 14; i++) {
+    const d = closes[i] - closes[i - 1];
+    if (d > 0) gain += d;
+    else if (d < 0) loss -= d;
+  }
+  let avgGain = gain / 14;
+  let avgLoss = loss / 14;
+  for (let i = 15; i < closes.length; i++) {
+    const d = closes[i] - closes[i - 1];
+    const g = d > 0 ? d : 0;
+    const l = d < 0 ? -d : 0;
+    avgGain = (avgGain * 13 + g) / 14;
+    avgLoss = (avgLoss * 13 + l) / 14;
+  }
+  if (avgGain === 0 && avgLoss === 0) return 50;
+  if (avgLoss === 0) return 100;
+  return 100 - (100 / (1 + avgGain / avgLoss));
+}
+
+test('rsi14 handles short/flat/monotonic series and matches exact Wilder smoothing', () => {
+  assert.equal(rsi14([]), -1);
+  assert.equal(rsi14([100]), -1);
+  assert.equal(rsi14(Array(14).fill(100)), -1);
+
+  assert.equal(rsi14(Array(15).fill(100)), 50);
+  assert.equal(rsi14(Array(30).fill(100)), 50);
+
+  const up = Array.from({ length: 20 }, (_, i) => 100 + i);
+  const dn = Array.from({ length: 20 }, (_, i) => 100 - i);
+  assert.equal(rsi14(up), 100);
+  assert.equal(rsi14(dn), 0);
+
+  // Equal alternating +1 / -1 over 14 diffs -> exact 50
+  const alt = Array.from({ length: 15 }, (_, i) => (i % 2 === 0 ? 100 : 101));
+  assert.ok(Math.abs(rsi14(alt) - 50) < 1e-12);
+
+  // Exact Wilder check: 10 diffs of +2, 4 diffs of -1 => avgGain=20/14, avgLoss=4/14, RS=5 => 83.3333...
+  const seq = [100];
+  for (let i = 0; i < 10; i++) seq.push(seq[seq.length - 1] + 2);
+  for (let i = 0; i < 4; i++) seq.push(seq[seq.length - 1] - 1);
+  assert.ok(Math.abs(rsi14(seq) - (100 - 100 / 6)) < 1e-9);
+
+  // Next diff -2: avgGain=(20/14*13)/14=260/196, avgLoss=(4/14*13+2)/14=80/196, RS=3.25
+  seq.push(seq[seq.length - 1] - 2);
+  assert.ok(Math.abs(rsi14(seq) - (100 - 100 / 4.25)) < 1e-9);
+
+  // Overbought / oversold classification bounds
+  const mostlyUp = [100];
+  for (let i = 1; i < 30; i++) mostlyUp.push(mostlyUp[i - 1] + (i % 5 === 0 ? -1 : 2));
+  assert.ok(rsi14(mostlyUp) >= 70 && rsi14(mostlyUp) <= 100);
+
+  const mostlyDn = [100];
+  for (let i = 1; i < 30; i++) mostlyDn.push(mostlyDn[i - 1] + (i % 5 === 0 ? 1 : -2));
+  assert.ok(rsi14(mostlyDn) <= 30 && rsi14(mostlyDn) >= 0);
+});
+
+// ---- screen_chart.cpp: fmt_span() ----
+function formatSpan(spanSec) {
+  if (spanSec < 3600) {
+    let m = Math.floor((spanSec + 30) / 60);
+    if (m < 1) m = 1;
+    return `${m}M`;
+  }
+  if (spanSec < 86400) {
+    const h = Math.floor((spanSec + 1800) / 3600);
+    return `${h}H`;
+  }
+  const d = Math.floor((spanSec + 43200) / 86400);
+  return `${d}D`;
+}
+
+test('formatSpan formats minute, hour, and day spans cleanly', () => {
+  assert.equal(formatSpan(1), '1M');
+  assert.equal(formatSpan(29), '1M');
+  assert.equal(formatSpan(30), '1M');
+  assert.equal(formatSpan(90), '2M');
+  assert.equal(formatSpan(29 * 60), '29M');
+  assert.equal(formatSpan(59 * 60), '59M');
+
+  assert.equal(formatSpan(3600), '1H');
+  assert.equal(formatSpan(63 * 60), '1H');       // 64 x 1m candles
+  assert.equal(formatSpan(5399), '1H');
+  assert.equal(formatSpan(5400), '2H');
+  assert.equal(formatSpan(63 * 300), '5H');      // 64 x 5m candles (5.25h)
+  assert.equal(formatSpan(63 * 900), '16H');     // 64 x 15m candles (15.75h)
+
+  assert.equal(formatSpan(86400), '1D');
+  assert.equal(formatSpan(63 * 1800), '1D');     // 64 x 30m candles (1.3125d)
+  assert.equal(formatSpan(63 * 3600), '3D');     // 64 x 1h candles (2.625d)
+  assert.equal(formatSpan(64 * 86400), '64D');   // 64d span
+});
+
 console.log(`${passed} tests passed`);

@@ -8,7 +8,8 @@
 const char* const APP_INTERVALS[APP_INTERVAL_COUNT] = {"1m", "5m", "15m", "30m", "1h", "1d"};
 const char* const APP_THEMES[THEME_COUNT]           = {"neon", "classic", "colorblind"};
 const char* const APP_TRANSITIONS[TRANS_COUNT]      = {"slide", "fade", "none"};
-const char* const APP_SCREEN_NAMES[SCR_COUNT]       = {"watchlist", "macro", "calendar", "movers", "chart"};
+const char* const APP_WL_STYLES[WL_STYLE_COUNT]     = {"grid", "cards"};
+const char* const APP_SCREEN_NAMES[SCR_COUNT]       = {"watchlist", "macro", "calendar", "movers", "heatmap", "chart"};
 
 // Base palettes (all fills pre-mixed opaque RGB, no alpha blending)
 static const UiPalette PAL_DARK = {
@@ -30,6 +31,7 @@ static const UiPalette PAL_DARK = {
     0xFF6B35,   // orange
     0x7BED9F,   // lightgreen
     0xF5B041,   // ema
+    0x38BDF8,   // ema20 (cool cyan)
     0x2B230B,   // warn_bg
     0x2E150A,   // orange_bg
     0x00E07A,   // up (overwritten per theme)
@@ -57,6 +59,7 @@ static const UiPalette PAL_LIGHT = {
     0xD9480F,   // orange (rich deep orange)
     0x249652,   // lightgreen (mid green for F&G greed zone)
     0xD97706,   // ema (warm amber)
+    0x0284C7,   // ema20 (deep sky cyan)
     0xFEF3C7,   // warn_bg (soft pastel amber pill)
     0xFFEDD5,   // orange_bg (soft pastel orange pill)
     0x00994F,   // up (overwritten per theme)
@@ -103,6 +106,9 @@ static void set_defaults(AppSettings& c) {
     c.transition      = TRANS_SLIDE;
     c.chart_dwell_sec = 5;
     strcpy(c.interval, "5m");
+    c.wl_density      = 0;                 // auto
+    c.wl_style        = WL_STYLE_GRID;
+    c.chart_flags     = CHART_FLAGS_ALL;
 
     static const char* const stocks[] = {"AMD", "MELI", "META", "AMZN", "TEM", "NVO", "NOW"};
     app_config_make_entry("BTC", true, c.wl[0]);
@@ -157,6 +163,11 @@ static bool validate(AppSettings& c, char* err, size_t sz) {
     if (c.transition >= TRANS_COUNT) return fail(err, sz, "unknown transition");
     c.interval[sizeof(c.interval) - 1] = '\0';
     if (app_config_interval_index(c.interval) < 0) return fail(err, sz, "unknown chart.interval");
+    if (c.wl_density != 0 && c.wl_density != 1 && c.wl_density != 2 &&
+        c.wl_density != 4 && c.wl_density != 6 && c.wl_density != 8)
+        return fail(err, sz, "watchlist_layout.density must be 0, 1, 2, 4, 6 or 8");
+    if (c.wl_style >= WL_STYLE_COUNT) return fail(err, sz, "unknown watchlist_layout.style");
+    c.chart_flags &= CHART_FLAGS_ALL;
     if (c.wl_count < 1 || c.wl_count > WL_MAX) return fail(err, sz, "watchlist must have 1..8 entries");
 
     for (int i = 0; i < c.wl_count; i++) {
