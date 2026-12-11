@@ -4,158 +4,144 @@
 #include <WiFiClientSecure.h>
 #include <ArduinoJson.h>
 #include <time.h>
+#include <cstring>
+#include <cstdio>
 #include "fetch_calendar.h"
-#include "secrets.h"
 
-// timegm() is a GNU extension not available in Arduino/newlib — local implementation
-static time_t utc_timegm(struct tm *t) {
-    static const int mdays[] = {0,31,59,90,120,151,181,212,243,273,304,334};
-    int y = t->tm_year + 1900;
-    int m = t->tm_mon;
-    long days = (y - 1970) * 365L + (y - 1969) / 4 - (y - 1901) / 100 + (y - 1601) / 400;
-    days += mdays[m];
-    if (m > 1 && (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0))) days++;
-    days += t->tm_mday - 1;
-    return days * 86400L + t->tm_hour * 3600L + t->tm_min * 60L + t->tm_sec;
-}
+static CalendarEvent     s_cache[MAX_CAL_EVENTS];
+static int               s_cache_count = 0;
+static bool              s_cache_ok = false;
+static SemaphoreHandle_t s_mux = NULL;
 
-static CalendarEvent s_cache[MAX_CAL_EVENTS];
-static int           s_cache_count = 0;
+// Scratch for parsing (only the data task fetches, so static is safe)
+static CalendarEvent s_tmp[MAX_CAL_EVENTS];
 
 void fetch_calendar_init() {
+    if (!s_mux) s_mux = xSemaphoreCreateMutex();
     memset(s_cache, 0, sizeof(s_cache));
     s_cache_count = 0;
-    if (DBG) Serial.println("[Calendar] Init");
+    s_cache_ok = false;
 }
 
-void get_cached_calendar(CalendarEvent* out, int max_items, int* out_count) {
-    int n = (s_cache_count < max_items) ? s_cache_count : max_items;
+bool get_cached_calendar(CalendarEvent* out, int max_items, int* out_count) {
+    if (!out || !out_count || !s_mux) return false;
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    const int n = (s_cache_count < max_items) ? s_cache_count : max_items;
     memcpy(out, s_cache, n * sizeof(CalendarEvent));
     *out_count = n;
+    const bool ok = s_cache_ok;
+    xSemaphoreGive(s_mux);
+    return ok;
 }
 
-FetchResult fetch_calendar_events(CalendarEvent* out, int max_items, int* out_count) {
-    if (!out || !out_count) return FETCH_API_ERR;
-    *out_count = 0;
+// Days since 1970-01-01 for a civil date (timegm() is not available in newlib)
+static long days_from_civil(int y, int m, int d) {
+    y -= m <= 2;
+    const long era = (y >= 0 ? y : y - 399) / 400;
+    const long yoe = y - era * 400;
+    const long doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097L + doe - 719468L;
+}
 
-    if (WiFi.status() != WL_CONNECTED) return FETCH_NO_WIFI;
-
-    time_t now = time(NULL);
-    if (now < 1700000000) {   // NTP not yet synced
-        if (DBG) Serial.println("[Calendar] NTP not synced, skip");
-        return FETCH_API_ERR;
+// "2026-11-17T08:30:00-05:00" -> unix time (UTC); 0 if malformed
+static uint32_t parse_iso(const char* s) {
+    int y, mo, d, h, mi, sec, oh = 0, om = 0;
+    char sign = '+';
+    const int n = sscanf(s, "%d-%d-%dT%d:%d:%d%c%d:%d", &y, &mo, &d, &h, &mi, &sec, &sign, &oh, &om);
+    if (n < 6) return 0;
+    long long t = (long long)days_from_civil(y, mo, d) * 86400LL + h * 3600L + mi * 60L + sec;
+    if (n >= 9) {
+        const long off = oh * 3600L + om * 60L;
+        t -= (sign == '-') ? -off : off;
     }
+    return t > 0 ? (uint32_t)t : 0;
+}
 
-    struct tm* ti = localtime(&now);
-    char d_from[16], d_to[16];
-    strftime(d_from, sizeof(d_from), "%Y-%m-%d", ti);
+static void copy_str(char* dst, size_t sz, const char* src) {
+    strncpy(dst, src ? src : "", sz - 1);
+    dst[sz - 1] = '\0';
+}
 
-    time_t tmrw = now + 86400;
-    ti = localtime(&tmrw);
-    strftime(d_to, sizeof(d_to), "%Y-%m-%d", ti);
-
-    char url[256];
-    snprintf(url, sizeof(url), "%s?from=%s&to=%s&token=%s",
-             URL_FINNHUB_CAL, d_from, d_to, FINNHUB_API_KEY);
-
-    if (DBG) Serial.printf("[Calendar] Fetching %s to %s\n", d_from, d_to);
+FetchResult fetch_calendar_events() {
+    if (WiFi.status() != WL_CONNECTED) return FETCH_NO_WIFI;
 
     static WiFiClientSecure cli;
     cli.setInsecure();
 
     HTTPClient http;
     http.setTimeout(HTTP_TIMEOUT_MS);
-
-    if (!http.begin(cli, url)) return FETCH_NET_ERR;
+    http.useHTTP10(true);   // getStream() is the raw socket: no chunked encoding
+    if (!http.begin(cli, URL_FF_CALENDAR)) return FETCH_NET_ERR;
+    http.addHeader("User-Agent", "ESP32-Dashboard/1.0");
     int code = http.GET();
-    if (code != 200) { http.end(); return FETCH_API_ERR; }
+    if (code != 200) {
+        if (DBG) Serial.printf("[Calendar] HTTP %d\n", code);
+        http.end();
+        return (code == -1) ? FETCH_TIMEOUT : FETCH_API_ERR;
+    }
 
-    String payload = http.getString();
+    // The feed is one big array (~120 events / 17 KB). Parse it object by object so only a
+    // single event is ever held in memory.
+    Stream& st = http.getStream();
+    st.setTimeout(HTTP_TIMEOUT_MS);
+    if (!st.find("[")) {
+        http.end();
+        return FETCH_JSON_ERR;
+    }
+
+    const time_t now = time(NULL);
+    int cnt = 0, total = 0;
+    bool parse_ok = true;
+    do {
+        JsonDocument ev;
+        DeserializationError err = deserializeJson(ev, st);
+        if (err) {
+            // an empty array ("[]") ends here too; anything else is a broken response
+            if (total > 0 || err != DeserializationError::InvalidInput) parse_ok = false;
+            if (DBG && !parse_ok) Serial.printf("[Calendar] JSON err after %d events: %s\n", total, err.c_str());
+            break;
+        }
+        total++;
+
+        const char* country = ev["country"] | "";
+        const char* impact  = ev["impact"] | "";
+        if (strcmp(country, "USD") != 0) continue;
+        const bool high = strcmp(impact, "High") == 0;
+        if (!high && strcmp(impact, "Medium") != 0) continue;   // 2 stars or more
+
+        const uint32_t ts = parse_iso(ev["date"] | "");
+        if (ts == 0) continue;
+        // drop what is long over so a busy week cannot push out the coming days
+        if (now > 1700000000 && (time_t)ts < now - 2 * 86400) continue;
+        if (cnt >= MAX_CAL_EVENTS) continue;
+
+        CalendarEvent& e = s_tmp[cnt++];
+        memset(&e, 0, sizeof(e));
+        copy_str(e.name, sizeof(e.name), ev["title"] | "");
+        copy_str(e.forecast, sizeof(e.forecast), ev["forecast"] | "");
+        copy_str(e.previous, sizeof(e.previous), ev["previous"] | "");
+        e.timestamp = ts;
+        e.impact = high ? IMPACT_HIGH : IMPACT_MED;
+    } while (st.findUntil(",", "]"));
     http.end();
 
-    DynamicJsonDocument doc(JSON_CALENDAR_SZ);
-    if (deserializeJson(doc, payload)) return FETCH_JSON_ERR;
-    if (!doc.containsKey("economicCalendar")) return FETCH_JSON_ERR;
+    if (!parse_ok || total == 0) return FETCH_JSON_ERR;
 
-    JsonArray arr = doc["economicCalendar"].as<JsonArray>();
-    int cnt = 0;
-
-    for (JsonObject ev : arr) {
-        if (cnt >= max_items) break;
-
-        const char* country = ev["country"];
-        const char* impact  = ev["impact"];
-        if (!country || strcmp(country, "US") != 0) continue;
-        if (!impact  || strcmp(impact, "high") != 0) continue;
-
-        const char* name    = ev["event"];
-        const char* timestr = ev["time"];
-        if (!name || !timestr) continue;
-
-        strncpy(out[cnt].name, name, 79);
-        out[cnt].name[79] = '\0';
-
-        out[cnt].time_str[0] = '\0';
-
-        // Finnhub sends UTC; use utc_timegm (not mktime) to avoid local TZ offset
-        int y, mo, d, h, mi, s;
-        if (sscanf(timestr, "%d-%d-%d %d:%d:%d", &y, &mo, &d, &h, &mi, &s) == 6) {
-            struct tm tm_ev = {0};
-            tm_ev.tm_year = y - 1900;
-            tm_ev.tm_mon  = mo - 1;
-            tm_ev.tm_mday = d;
-            tm_ev.tm_hour = h;
-            tm_ev.tm_min  = mi;
-            tm_ev.tm_sec  = s;
-            out[cnt].timestamp = (unsigned long)utc_timegm(&tm_ev);
-            // Format HH:MM w czasie lokalnym (Warszawa wg ustawionego TZ)
-            time_t t_loc = (time_t)out[cnt].timestamp;
-            struct tm* lt = localtime(&t_loc);
-            if (lt) {
-                snprintf(out[cnt].time_str, sizeof(out[cnt].time_str),
-                         "%02d:%02d", lt->tm_hour, lt->tm_min);
-            } else {
-                strcpy(out[cnt].time_str, "--:--");
-            }
-        } else {
-            out[cnt].timestamp = 0;
-            strcpy(out[cnt].time_str, "--:--");
-        }
-
-        if (ev.containsKey("actual") && !ev["actual"].isNull()) {
-            out[cnt].actual     = ev["actual"].as<float>();
-            out[cnt].has_actual = true;
-        } else {
-            out[cnt].actual     = 0;
-            out[cnt].has_actual = false;
-        }
-
-        out[cnt].estimate = (ev.containsKey("estimate") && !ev["estimate"].isNull())
-                            ? ev["estimate"].as<float>() : 0;
-        out[cnt].previous = (ev.containsKey("previous") && !ev["previous"].isNull())
-                            ? ev["previous"].as<float>() : 0;
-
-        out[cnt].impact = IMPACT_HIGH;
-        cnt++;
+    // the feed is sorted by time already; a tiny insertion sort guards against surprises
+    for (int i = 1; i < cnt; i++) {
+        CalendarEvent key = s_tmp[i];
+        int j = i - 1;
+        while (j >= 0 && s_tmp[j].timestamp > key.timestamp) { s_tmp[j + 1] = s_tmp[j]; j--; }
+        s_tmp[j + 1] = key;
     }
 
-    *out_count = cnt;
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    memcpy(s_cache, s_tmp, cnt * sizeof(CalendarEvent));
+    s_cache_count = cnt;
+    s_cache_ok = true;
+    xSemaphoreGive(s_mux);
 
-    if (cnt == 0) {
-        strcpy(out[0].name, "No US high-impact events");
-        strcpy(out[0].time_str, "--:--");
-        out[0].timestamp  = 0;
-        out[0].has_actual = false;
-        out[0].actual     = 0;
-        out[0].estimate   = 0;
-        out[0].previous   = 0;
-        out[0].impact     = IMPACT_HIGH;
-        *out_count = 1;
-    }
-
-    memcpy(s_cache, out, (*out_count) * sizeof(CalendarEvent));
-    s_cache_count = *out_count;
-
-    if (DBG) Serial.printf("[Calendar] %d US high-impact events\n", *out_count);
+    if (DBG) Serial.printf("[Calendar] %d US medium/high events this week (of %d)\n", cnt, total);
     return FETCH_OK;
 }

@@ -1,59 +1,250 @@
 #include <Arduino.h>
 #include <Preferences.h>
+#include <cstring>
+#include <cstdio>
+#include <cctype>
 #include "app_config.h"
 
-static uint8_t g_brightness   = DEFAULT_BRIGHTNESS;
-static uint8_t g_rotation_sec = DEFAULT_ROTATION_SEC;
-static bool    g_auto_rotate  = DEFAULT_AUTO_ROTATE;
-static uint8_t g_active_mask  = DEFAULT_ACTIVE_MASK;
-static Preferences g_prefs;
+const char* const APP_INTERVALS[APP_INTERVAL_COUNT] = {"1m", "5m", "15m", "30m", "1h", "1d"};
+const char* const APP_THEMES[THEME_COUNT]           = {"neon", "classic", "colorblind"};
+const char* const APP_TRANSITIONS[TRANS_COUNT]      = {"slide", "fade", "none"};
+const char* const APP_SCREEN_NAMES[SCR_COUNT]       = {"watchlist", "macro", "calendar", "movers", "chart"};
 
-void app_config_init() {
-    g_prefs.begin("finboard", true);
-    uint8_t ver = g_prefs.getUChar("fw_ver", 0);
-    g_prefs.end();
+// Base palettes (all fills pre-mixed opaque RGB, no alpha blending)
+static const UiPalette PAL_DARK = {
+    0x000000,   // bg
+    0x0D1014,   // surface
+    0x161B22,   // surface_hi
+    0x222831,   // border
+    0x262626,   // div
+    0x1C1C1C,   // grid
+    0x1A1A1A,   // track
+    0xF5F5F5,   // text
+    0xE6E6E6,   // value
+    0xCFCFCF,   // symbol
+    0xA6A6A6,   // label
+    0x8C8C8C,   // dim
+    0x4A4A4A,   // faint
+    0xFFFFFF,   // white
+    0xFFD93D,   // yellow
+    0xFF6B35,   // orange
+    0x7BED9F,   // lightgreen
+    0xF5B041,   // ema
+    0x2B230B,   // warn_bg
+    0x2E150A,   // orange_bg
+    0x00E07A,   // up (overwritten per theme)
+    0xFF4757,   // down
+    0x052918,   // up_bg
+    0x2E0D12,   // down_bg
+};
 
-    if (ver != FIRMWARE_NVS_VER) {
-        g_prefs.begin("finboard", false);
-        g_prefs.putUChar("bright",   g_brightness);
-        g_prefs.putUChar("rot_sec",  g_rotation_sec);
-        g_prefs.putBool("auto_rot",  g_auto_rotate);
-        g_prefs.putUChar("act_scr",  g_active_mask);
-        g_prefs.putUChar("fw_ver",   FIRMWARE_NVS_VER);
-        g_prefs.end();
-        if (DBG) Serial.printf("[Config] NVS reset v%d\n", FIRMWARE_NVS_VER);
-    } else {
-        g_prefs.begin("finboard", true);
-        g_brightness   = g_prefs.getUChar("bright",  DEFAULT_BRIGHTNESS);
-        g_rotation_sec = g_prefs.getUChar("rot_sec", DEFAULT_ROTATION_SEC);
-        g_auto_rotate  = g_prefs.getBool("auto_rot", DEFAULT_AUTO_ROTATE);
-        g_active_mask  = g_prefs.getUChar("act_scr", DEFAULT_ACTIVE_MASK);
-        g_prefs.end();
-        if (g_rotation_sec < 5 || g_rotation_sec > 120) g_rotation_sec = DEFAULT_ROTATION_SEC;
-        if (DBG) Serial.printf("[Config] Loaded: bright=%d rot=%ds\n", g_brightness, g_rotation_sec);
-    }
+static const UiPalette PAL_LIGHT = {
+    0xF7F8FA,   // bg (cool alabaster white)
+    0xEAEFF5,   // surface (elevated panel)
+    0xDFE6F0,   // surface_hi (highlighted row / neutral pill)
+    0xC8D1DE,   // border
+    0xCFD6E1,   // div (2 px hairlines)
+    0xE3E8F0,   // grid
+    0xDCE2EC,   // track
+    0x11161E,   // text (near-black charcoal)
+    0x222B38,   // value
+    0x364152,   // symbol
+    0x556275,   // label
+    0x758296,   // dim
+    0xBFC8D6,   // faint
+    0x0B0F17,   // white (highest-contrast ink / needles / markers / active dot)
+    0xB57400,   // yellow (deep legible amber)
+    0xD9480F,   // orange (rich deep orange)
+    0x249652,   // lightgreen (mid green for F&G greed zone)
+    0xD97706,   // ema (warm amber)
+    0xFEF3C7,   // warn_bg (soft pastel amber pill)
+    0xFFEDD5,   // orange_bg (soft pastel orange pill)
+    0x00994F,   // up (overwritten per theme)
+    0xD92337,   // down
+    0xDDF7E8,   // up_bg
+    0xFDE2E6,   // down_bg
+};
+
+// up / down colours (and pre-mixed pill backgrounds) per theme, [dark=0, light=1]
+static const uint32_t THEME_UP[2][THEME_COUNT] = {
+    {0x00E07A, 0x26A69A, 0x3D9BFF},   // dark
+    {0x00994F, 0x147D72, 0x1A6BDB},   // light
+};
+static const uint32_t THEME_DOWN[2][THEME_COUNT] = {
+    {0xFF4757, 0xEF5350, 0xFF9F1C},   // dark
+    {0xD92337, 0xC63330, 0xC46500},   // light
+};
+static const uint32_t THEME_UP_BG[2][THEME_COUNT] = {
+    {0x052918, 0x08221F, 0x0B1E33},   // dark
+    {0xDDF7E8, 0xDCF2EE, 0xDCEBFF},   // light
+};
+static const uint32_t THEME_DOWN_BG[2][THEME_COUNT] = {
+    {0x2E0D12, 0x2C1110, 0x2E1D05},   // dark
+    {0xFDE2E6, 0xFBE3E2, 0xFEF0D6},   // light
+};
+
+UiPalette g_pal = PAL_DARK;
+
+static AppSettings        s_cfg;
+static volatile uint32_t  s_generation = 1;
+static uint8_t            s_boot_theme = 0;
+static uint8_t            s_boot_light_mode = 0;
+static SemaphoreHandle_t  s_mux = NULL;
+static Preferences        s_prefs;
+
+static void set_defaults(AppSettings& c) {
+    memset(&c, 0, sizeof(c));
+    c.brightness      = 255;
+    c.rotation_sec    = 15;
+    c.auto_rotate     = 1;
+    c.active_mask     = (1 << SCR_COUNT) - 1;
+    c.theme           = 0;
+    c.light_mode      = (UI_LIGHT_MODE == 1) ? 1 : 0;
+    c.transition      = TRANS_SLIDE;
+    c.chart_dwell_sec = 5;
+    strcpy(c.interval, "5m");
+
+    static const char* const stocks[] = {"AMD", "MELI", "META", "AMZN", "TEM", "NVO", "NOW"};
+    app_config_make_entry("BTC", true, c.wl[0]);
+    c.wl_count = 1;
+    for (unsigned i = 0; i < sizeof(stocks) / sizeof(stocks[0]) && c.wl_count < WL_MAX; i++)
+        app_config_make_entry(stocks[i], false, c.wl[c.wl_count++]);
 }
 
-uint8_t app_config_get_brightness()    { return g_brightness; }
-uint8_t app_config_get_rotation_sec()  { return g_rotation_sec; }
-bool    app_config_get_auto_rotate()   { return g_auto_rotate; }
+int app_config_interval_index(const char* interval) {
+    if (!interval) return -1;
+    for (int i = 0; i < APP_INTERVAL_COUNT; i++)
+        if (strcmp(interval, APP_INTERVALS[i]) == 0) return i;
+    return -1;
+}
+
+bool app_config_make_entry(const char* symbol, bool crypto, WlEntry& out) {
+    if (!symbol) return false;
+    while (*symbol == ' ') symbol++;
+    size_t n = strlen(symbol);
+    while (n > 0 && symbol[n - 1] == ' ') n--;
+    // crypto symbols get "USDT" appended for Binance, so the base asset must stay short
+    const size_t max_len = crypto ? 7 : WL_SYMBOL_LEN - 1;
+    if (n == 0 || n > max_len) return false;
+
+    memset(&out, 0, sizeof(out));
+    for (size_t i = 0; i < n; i++) {
+        const char ch = (char)toupper((unsigned char)symbol[i]);
+        const bool alnum = (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9');
+        if (!alnum && (crypto || (ch != '.' && ch != '-'))) return false;
+        out.symbol[i] = ch;
+    }
+    out.kind   = crypto ? KIND_CRYPTO : KIND_STOCK;
+    out.market = (uint8_t)market_of_symbol(out.symbol, crypto);
+    return true;
+}
+
+static bool fail(char* err, size_t sz, const char* msg) {
+    if (err && sz) snprintf(err, sz, "%s", msg);
+    return false;
+}
+
+// Normalises 'c' in place; false (with reason) if it cannot be accepted.
+static bool validate(AppSettings& c, char* err, size_t sz) {
+    if (c.brightness < 10) c.brightness = 10;
+    if (c.rotation_sec < 5 || c.rotation_sec > 120) return fail(err, sz, "rotation_sec must be 5..120");
+    if (c.chart_dwell_sec < 2 || c.chart_dwell_sec > 60) return fail(err, sz, "chart.dwell_sec must be 2..60");
+    c.auto_rotate = c.auto_rotate ? 1 : 0;
+    c.active_mask &= (uint8_t)((1 << SCR_COUNT) - 1);
+    if (c.active_mask == 0) return fail(err, sz, "at least one screen must stay enabled");
+    if (c.theme >= THEME_COUNT) return fail(err, sz, "unknown theme");
+    c.light_mode = c.light_mode ? 1 : 0;
+    if (c.transition >= TRANS_COUNT) return fail(err, sz, "unknown transition");
+    c.interval[sizeof(c.interval) - 1] = '\0';
+    if (app_config_interval_index(c.interval) < 0) return fail(err, sz, "unknown chart.interval");
+    if (c.wl_count < 1 || c.wl_count > WL_MAX) return fail(err, sz, "watchlist must have 1..8 entries");
+
+    for (int i = 0; i < c.wl_count; i++) {
+        WlEntry e;
+        c.wl[i].symbol[WL_SYMBOL_LEN - 1] = '\0';
+        if (!app_config_make_entry(c.wl[i].symbol, c.wl[i].kind == KIND_CRYPTO, e))
+            return fail(err, sz, "invalid watchlist symbol");
+        for (int j = 0; j < i; j++)
+            if (strcmp(c.wl[j].symbol, e.symbol) == 0) return fail(err, sz, "duplicate watchlist symbol");
+        c.wl[i] = e;
+    }
+    for (int i = c.wl_count; i < WL_MAX; i++) memset(&c.wl[i], 0, sizeof(WlEntry));
+    return true;
+}
+
+static void save(const AppSettings& c) {
+    s_prefs.begin("finboard", false);
+    s_prefs.putUChar("fw_ver", FIRMWARE_NVS_VER);
+    s_prefs.putBytes("cfg", &c, sizeof(c));
+    s_prefs.end();
+}
+
+void app_config_init() {
+    if (!s_mux) s_mux = xSemaphoreCreateMutex();
+    set_defaults(s_cfg);
+
+    AppSettings stored;
+    s_prefs.begin("finboard", true);
+    const uint8_t ver = s_prefs.getUChar("fw_ver", 0);
+    const size_t  len = s_prefs.getBytes("cfg", &stored, sizeof(stored));
+    s_prefs.end();
+
+    if (ver == FIRMWARE_NVS_VER && len == sizeof(stored) && validate(stored, NULL, 0)) {
+        s_cfg = stored;
+        if (DBG) Serial.printf("[Config] Loaded: bright=%d rot=%ds interval=%s wl=%d mode=%s\n",
+                               s_cfg.brightness, s_cfg.rotation_sec, s_cfg.interval, s_cfg.wl_count,
+                               s_cfg.light_mode ? "light" : "dark");
+    } else {
+        save(s_cfg);
+        if (DBG) Serial.printf("[Config] NVS reset to defaults (v%d)\n", FIRMWARE_NVS_VER);
+    }
+
+#if UI_LIGHT_MODE == 0 || UI_LIGHT_MODE == 1
+    s_cfg.light_mode = UI_LIGHT_MODE;
+#endif
+
+    s_boot_theme      = s_cfg.theme;
+    s_boot_light_mode = s_cfg.light_mode ? 1 : 0;
+
+    g_pal         = s_boot_light_mode ? PAL_LIGHT : PAL_DARK;
+    g_pal.up      = THEME_UP[s_boot_light_mode][s_boot_theme];
+    g_pal.down    = THEME_DOWN[s_boot_light_mode][s_boot_theme];
+    g_pal.up_bg   = THEME_UP_BG[s_boot_light_mode][s_boot_theme];
+    g_pal.down_bg = THEME_DOWN_BG[s_boot_light_mode][s_boot_theme];
+}
+
+void app_config_get(AppSettings& out) {
+    if (!s_mux) { out = s_cfg; return; }
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    out = s_cfg;
+    xSemaphoreGive(s_mux);
+}
+
+uint32_t app_config_generation() { return s_generation; }
+
+bool app_config_set(const AppSettings& in, char* err, size_t err_sz) {
+    AppSettings c = in;
+    if (!validate(c, err, err_sz)) return false;
+
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    const bool changed = memcmp(&c, &s_cfg, sizeof(c)) != 0;
+    if (changed) {
+        s_cfg = c;
+        save(c);
+        s_generation++;
+    }
+    xSemaphoreGive(s_mux);
+    if (DBG && changed) Serial.printf("[Config] Updated (generation %lu)\n", (unsigned long)s_generation);
+    return true;
+}
+
+uint8_t app_config_get_brightness()   { return s_cfg.brightness; }
+uint8_t app_config_get_rotation_sec() { return s_cfg.rotation_sec; }
+bool    app_config_get_auto_rotate()  { return s_cfg.auto_rotate != 0; }
+uint8_t app_config_boot_theme()       { return s_boot_theme; }
+bool    app_config_boot_light_mode()  { return s_boot_light_mode != 0; }
 
 bool app_config_is_screen_active(ScreenIndex idx) {
     if (idx >= SCR_COUNT) return false;
-    return (g_active_mask & (1 << idx)) != 0;
-}
-
-void app_config_set_brightness(uint8_t v) {
-    g_brightness = v;
-    g_prefs.begin("finboard", false);
-    g_prefs.putUChar("bright", v);
-    g_prefs.end();
-}
-
-void app_config_set_rotation_sec(uint8_t v) {
-    if (v < 5) v = 5; if (v > 120) v = 120;
-    g_rotation_sec = v;
-    g_prefs.begin("finboard", false);
-    g_prefs.putUChar("rot_sec", v);
-    g_prefs.end();
+    return (s_cfg.active_mask & (1 << idx)) != 0;
 }

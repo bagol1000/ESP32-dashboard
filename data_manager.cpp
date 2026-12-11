@@ -29,11 +29,11 @@ FetchResult fetch_crypto(const char* api_sym, const char* disp_sym, AssetData& o
         return (code == -1) ? FETCH_TIMEOUT : FETCH_API_ERR;
     }
 
-    StaticJsonDocument<64> filter;
+    JsonDocument filter;
     filter["lastPrice"] = true;
     filter["priceChangePercent"] = true;
 
-    StaticJsonDocument<JSON_BINANCE_SZ> doc;
+    JsonDocument doc;
     auto err = deserializeJson(doc, http.getStream(),
                                DeserializationOption::Filter(filter));
     http.end();
@@ -43,7 +43,7 @@ FetchResult fetch_crypto(const char* api_sym, const char* disp_sym, AssetData& o
         return FETCH_JSON_ERR;
     }
 
-    if (!doc.containsKey("lastPrice") || !doc.containsKey("priceChangePercent"))
+    if (doc["lastPrice"].isNull() || doc["priceChangePercent"].isNull())
         return FETCH_JSON_ERR;
 
     strncpy(out.symbol, disp_sym, 11);
@@ -77,7 +77,7 @@ FetchResult fetch_stock(const char* symbol, AssetData& out) {
         return (code == -1) ? FETCH_TIMEOUT : FETCH_API_ERR;
     }
 
-    StaticJsonDocument<JSON_FINNHUB_SZ> doc;
+    JsonDocument doc;
     auto err = deserializeJson(doc, http.getStream());
     http.end();
 
@@ -99,5 +99,57 @@ FetchResult fetch_stock(const char* symbol, AssetData& out) {
 
     if (DBG) Serial.printf("[DataMgr] %s $%.2f %+.2f%%\n",
                            symbol, cur, out.change_pct);
+    return FETCH_OK;
+}
+
+// Quote for symbols Finnhub's free tier does not cover (e.g. GPW: "PKN.WA").
+// Daily chart meta: regularMarketPrice + chartPreviousClose (= previous session close).
+FetchResult fetch_yahoo_quote(const char* symbol, AssetData& out) {
+    if (WiFi.status() != WL_CONNECTED) return FETCH_NO_WIFI;
+
+    static WiFiClientSecure cli;
+    cli.setInsecure();
+
+    HTTPClient http;
+    http.setTimeout(HTTP_TIMEOUT_MS);
+    http.useHTTP10(true);   // getStream() is the raw socket: no chunked encoding
+
+    char url[192];
+    snprintf(url, sizeof(url), URL_YAHOO_CHART, symbol, "1d", "1d");
+
+    if (!http.begin(cli, url)) return FETCH_NET_ERR;
+    http.addHeader("User-Agent", "ESP32-Dashboard/1.0");
+    int code = http.GET();
+    if (code != 200) {
+        if (DBG) Serial.printf("[DataMgr] Yahoo quote %s HTTP %d\n", symbol, code);
+        http.end();
+        return (code == -1) ? FETCH_TIMEOUT : FETCH_API_ERR;
+    }
+
+    JsonDocument filter;
+    JsonObject meta = filter["chart"]["result"].add<JsonObject>()["meta"].to<JsonObject>();
+    meta["regularMarketPrice"] = true;
+    meta["chartPreviousClose"] = true;
+
+    JsonDocument doc;
+    auto err = deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter));
+    http.end();
+    if (err) {
+        if (DBG) Serial.printf("[DataMgr] Yahoo quote JSON err: %s\n", err.c_str());
+        return FETCH_JSON_ERR;
+    }
+
+    JsonVariant m = doc["chart"]["result"][0]["meta"];
+    float cur = m["regularMarketPrice"] | 0.0f;
+    float pc  = m["chartPreviousClose"] | 0.0f;
+    if (cur <= 0.0f) return FETCH_API_ERR;
+
+    strncpy(out.symbol, symbol, sizeof(out.symbol) - 1);
+    out.symbol[sizeof(out.symbol) - 1] = '\0';
+    out.price      = cur;
+    out.change_pct = (pc > 0.0f) ? ((cur - pc) / pc * 100.0f) : 0.0f;
+    out.valid      = true;
+
+    if (DBG) Serial.printf("[DataMgr] %s %.2f %+.2f%%\n", symbol, cur, out.change_pct);
     return FETCH_OK;
 }

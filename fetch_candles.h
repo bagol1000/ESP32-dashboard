@@ -1,11 +1,15 @@
 #pragma once
 #include "config.h"
 
-// 5-minute OHLCV candles for every watchlist entry (index = position in USER_WL).
-// BTC from Binance klines, stocks from Yahoo Finance chart API.
+struct AppSettings;
+
+// OHLCV candles for every watchlist entry (index = position in the configured watchlist),
+// in the configured interval. Crypto from Binance klines, stocks from the Yahoo chart API.
 // Cache is mutex-guarded: the data task writes, the UI task copies.
 
 void        fetch_candles_init();
+// Data task only: adopt a new watchlist / interval. Clears the cache, everything becomes due.
+void        fetch_candles_configure(const AppSettings& cfg);
 FetchResult fetch_candles(int idx);                       // fetch + cache one series, updates schedule
 bool        get_cached_candles(int idx, CandleSeries& out);  // false if idx invalid or never fetched
 int         candles_next_due(unsigned long now_ms);       // index of a series due for refresh, or -1

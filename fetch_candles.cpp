@@ -7,10 +7,16 @@
 #include <cmath>
 #include <cstring>
 #include "fetch_candles.h"
+#include "app_config.h"
 
-static CandleSeries      s_cache[USER_WL_COUNT];
-static unsigned long     s_due[USER_WL_COUNT];      // millis() when the series is due again
+static CandleSeries      s_cache[WL_MAX];
+static unsigned long     s_due[WL_MAX];             // millis() when the series is due again
 static SemaphoreHandle_t s_mux = NULL;
+
+// Watchlist + interval the cache is built for (written by the data task in fetch_candles_configure)
+static WlEntry s_wl[WL_MAX];
+static int     s_wl_count = 0;
+static char    s_interval[4] = "5m";
 
 // Scratch for parsing (only the data task fetches, so static is safe)
 #define CANDLE_TMP_MAX 120
@@ -20,14 +26,25 @@ static uint32_t s_tmp_t[CANDLE_TMP_MAX];
 void fetch_candles_init() {
     if (!s_mux) s_mux = xSemaphoreCreateMutex();
     memset(s_cache, 0, sizeof(s_cache));
-    for (int i = 0; i < USER_WL_COUNT; i++) {
-        strncpy(s_cache[i].symbol, USER_WL[i], sizeof(s_cache[i].symbol) - 1);
-        s_due[i] = 0;   // everything due right after boot
+}
+
+void fetch_candles_configure(const AppSettings& cfg) {
+    if (!s_mux) return;
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    memset(s_cache, 0, sizeof(s_cache));
+    s_wl_count = cfg.wl_count;
+    memcpy(s_wl, cfg.wl, sizeof(s_wl));
+    strncpy(s_interval, cfg.interval, sizeof(s_interval) - 1);
+    s_interval[sizeof(s_interval) - 1] = '\0';
+    for (int i = 0; i < WL_MAX; i++) {
+        strncpy(s_cache[i].symbol, s_wl[i].symbol, sizeof(s_cache[i].symbol) - 1);
+        s_due[i] = millis();   // everything due right away
     }
+    xSemaphoreGive(s_mux);
 }
 
 bool get_cached_candles(int idx, CandleSeries& out) {
-    if (idx < 0 || idx >= USER_WL_COUNT || !s_mux) return false;
+    if (idx < 0 || idx >= WL_MAX || !s_mux) return false;
     xSemaphoreTake(s_mux, portMAX_DELAY);
     out = s_cache[idx];
     xSemaphoreGive(s_mux);
@@ -37,7 +54,7 @@ bool get_cached_candles(int idx, CandleSeries& out) {
 int candles_next_due(unsigned long now) {
     int best = -1;
     long best_late = -1;
-    for (int i = 0; i < USER_WL_COUNT; i++) {
+    for (int i = 0; i < s_wl_count; i++) {
         long late = (long)(now - s_due[i]);
         if (late >= 0 && late > best_late) { best_late = late; best = i; }
     }
@@ -48,7 +65,8 @@ int candles_next_due(unsigned long now) {
 static void commit_series(int idx, int n) {
     CandleSeries cs;
     memset(&cs, 0, sizeof(cs));
-    strncpy(cs.symbol, USER_WL[idx], sizeof(cs.symbol) - 1);
+    strncpy(cs.symbol, s_wl[idx].symbol, sizeof(cs.symbol) - 1);
+    strncpy(cs.interval, s_interval, sizeof(cs.interval) - 1);
     int start = n > CANDLE_MAX ? n - CANDLE_MAX : 0;
     cs.count = n - start;
     for (int i = 0; i < cs.count; i++) {
@@ -88,8 +106,10 @@ static bool http_get(HTTPClient& http, WiFiClientSecure& cli, const char* url, b
 
 // Binance: [[openTime, "o", "h", "l", "c", "v", closeTime, ...], ...]
 static FetchResult fetch_binance(int idx) {
+    char pair[WL_SYMBOL_LEN + 5];
+    snprintf(pair, sizeof(pair), "%sUSDT", s_wl[idx].symbol);
     char url[160];
-    snprintf(url, sizeof(url), URL_BINANCE_KLINES, CRYPTO_API[idx], CANDLE_INTERVAL, CANDLE_MAX);
+    snprintf(url, sizeof(url), URL_BINANCE_KLINES, pair, s_interval, CANDLE_MAX);
 
     static WiFiClientSecure cli;
     HTTPClient http;
@@ -99,7 +119,7 @@ static FetchResult fetch_binance(int idx) {
     DeserializationError err = deserializeJson(doc, http.getStream());
     http.end();
     if (err) {
-        if (DBG) Serial.printf("[Candles] %s JSON err: %s\n", USER_WL[idx], err.c_str());
+        if (DBG) Serial.printf("[Candles] %s JSON err: %s\n", s_wl[idx].symbol, err.c_str());
         return FETCH_JSON_ERR;
     }
 
@@ -123,10 +143,18 @@ static FetchResult fetch_binance(int idx) {
     return FETCH_OK;
 }
 
+// Shortest Yahoo range that still yields CANDLE_MAX candles for the interval
+static const char* yahoo_range() {
+    if (strcmp(s_interval, "15m") == 0 || strcmp(s_interval, "30m") == 0) return "5d";
+    if (strcmp(s_interval, "1h") == 0) return "1mo";
+    if (strcmp(s_interval, "1d") == 0) return "6mo";
+    return "1d";   // 1m, 5m
+}
+
 // Yahoo: chart.result[0].timestamp[] + indicators.quote[0].{open,high,low,close,volume}[]
 static FetchResult fetch_yahoo(int idx) {
     char url[192];
-    snprintf(url, sizeof(url), URL_YAHOO_CHART, USER_WL[idx], CANDLE_INTERVAL);
+    snprintf(url, sizeof(url), URL_YAHOO_CHART, s_wl[idx].symbol, yahoo_range(), s_interval);
 
     static WiFiClientSecure cli;
     HTTPClient http;
@@ -142,7 +170,7 @@ static FetchResult fetch_yahoo(int idx) {
     DeserializationError err = deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter));
     http.end();
     if (err) {
-        if (DBG) Serial.printf("[Candles] %s JSON err: %s\n", USER_WL[idx], err.c_str());
+        if (DBG) Serial.printf("[Candles] %s JSON err: %s\n", s_wl[idx].symbol, err.c_str());
         return FETCH_JSON_ERR;
     }
 
@@ -169,7 +197,7 @@ static FetchResult fetch_yahoo(int idx) {
         n++;
     }
     if (n < 2) {
-        if (DBG) Serial.printf("[Candles] %s: too few candles (%d)\n", USER_WL[idx], n);
+        if (DBG) Serial.printf("[Candles] %s: too few candles (%d)\n", s_wl[idx].symbol, n);
         return FETCH_API_ERR;
     }
     commit_series(idx, n);
@@ -177,10 +205,10 @@ static FetchResult fetch_yahoo(int idx) {
 }
 
 FetchResult fetch_candles(int idx) {
-    if (idx < 0 || idx >= USER_WL_COUNT) return FETCH_API_ERR;
+    if (idx < 0 || idx >= s_wl_count) return FETCH_API_ERR;
     if (WiFi.status() != WL_CONNECTED) return FETCH_NO_WIFI;
 
-    FetchResult r = (idx < CRYPTO_COUNT) ? fetch_binance(idx) : fetch_yahoo(idx);
+    FetchResult r = (s_wl[idx].kind == KIND_CRYPTO) ? fetch_binance(idx) : fetch_yahoo(idx);
     unsigned long now = millis();
     s_due[idx] = now + ((r == FETCH_OK) ? FETCH_CANDLES_MS : CANDLES_RETRY_MS);
 
@@ -189,9 +217,9 @@ FetchResult fetch_candles(int idx) {
             CandleSeries cs;
             get_cached_candles(idx, cs);
             Serial.printf("[Candles] %s %d candles, last=%.2f, heap=%dKB\n",
-                          USER_WL[idx], cs.count, cs.k[cs.count - 1].c, ESP.getFreeHeap() / 1024);
+                          s_wl[idx].symbol, cs.count, cs.k[cs.count - 1].c, ESP.getFreeHeap() / 1024);
         } else {
-            Serial.printf("[Candles] %s failed (%d)\n", USER_WL[idx], (int)r);
+            Serial.printf("[Candles] %s failed (%d)\n", s_wl[idx].symbol, (int)r);
         }
     }
     return r;

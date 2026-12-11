@@ -2,31 +2,76 @@
 #include <stdint.h>
 #include "display_config.h"   // SCREEN_WIDTH / SCREEN_HEIGHT / DISPLAY_ROTATION
 
-#define HEADER_HEIGHT  30
-#define DOTS_HEIGHT    12
+#define HEADER_HEIGHT  32
+#define DOTS_HEIGHT    14
 #define CONTENT_Y      HEADER_HEIGHT
-#define CONTENT_H      (SCREEN_HEIGHT - HEADER_HEIGHT - DOTS_HEIGHT)   // 278
+#define CONTENT_H      (SCREEN_HEIGHT - HEADER_HEIGHT - DOTS_HEIGHT)   // 274
 #define CONTENT_W      SCREEN_WIDTH
 
 // ---------------------------------------------------------------------------
-// Palette - "Hybrid A+C": pure black, hairlines, neon candles
+// Palette - "Hybrid A+C": dark (pure black) or light (cool off-white) mode,
+// pre-mixed opaque surfaces/pills (no alpha blending), theme-selectable up/down colours.
+// Active palette is populated at boot by app_config_init().
+//
+// UI_LIGHT_MODE:
+//   -1 = controlled via API / NVS (default: dark; ready for companion app)
+//    0 = force dark mode from code (overrides saved NVS)
+//    1 = force light mode from code (overrides saved NVS)
 // ---------------------------------------------------------------------------
-#define COL_BG          0x000000
-#define COL_DIV         0x141414   // hairline dividers
-#define COL_GRID        0x1A1A1A   // chart grid
-#define COL_TRACK       0x111111   // empty bar track
-#define COL_TEXT        0xF5F5F5   // primary text / big numbers
-#define COL_VALUE       0xDDDDDD   // secondary values
-#define COL_SYMBOL      0xAAAAAA   // ticker symbols, muted prices
-#define COL_LABEL       0x777777   // caps labels
-#define COL_DIM         0x555555   // cents, axis, placeholders
-#define COL_FAINT       0x333333   // inactive page dots
-#define COL_WHITE       0xFFFFFF
-#define COL_UP          0x00E07A
-#define COL_DOWN        0xFF4757
-#define COL_YELLOW      0xFFD93D
-#define COL_ORANGE      0xFF6B35
-#define COL_LIGHTGREEN  0x7BED9F
+#define UI_LIGHT_MODE   -1
+
+struct UiPalette {
+    uint32_t bg;
+    uint32_t surface;       // subtle elevated panel / card background
+    uint32_t surface_hi;    // highlighted row / active badge background
+    uint32_t border;        // crisp subtle border
+    uint32_t div;           // hairline dividers (drawn 2 px thick, see ui_hline)
+    uint32_t grid;          // chart grid
+    uint32_t track;         // empty bar track
+    uint32_t text;          // primary text / big numbers
+    uint32_t value;         // secondary values
+    uint32_t symbol;        // ticker symbols, muted prices
+    uint32_t label;         // caps labels
+    uint32_t dim;           // cents, axis, placeholders
+    uint32_t faint;         // inactive page dots, closed-market dots
+    uint32_t white;         // highest-contrast ink/markers (white in dark, near-black in light)
+    uint32_t yellow;
+    uint32_t orange;
+    uint32_t lightgreen;
+    uint32_t ema;           // warm amber for EMA9 overlay on candlestick chart
+    uint32_t warn_bg;       // pre-mixed yellow pill background
+    uint32_t orange_bg;     // pre-mixed orange pill background
+    uint32_t up;            // theme-dependent positive colour
+    uint32_t down;          // theme-dependent negative colour
+    uint32_t up_bg;         // pre-mixed positive pill background
+    uint32_t down_bg;       // pre-mixed negative pill background
+};
+extern UiPalette g_pal;
+
+#define COL_BG          (g_pal.bg)
+#define COL_SURFACE     (g_pal.surface)
+#define COL_SURFACE_HI  (g_pal.surface_hi)
+#define COL_BORDER      (g_pal.border)
+#define COL_DIV         (g_pal.div)
+#define COL_GRID        (g_pal.grid)
+#define COL_TRACK       (g_pal.track)
+#define COL_TEXT        (g_pal.text)
+#define COL_VALUE       (g_pal.value)
+#define COL_SYMBOL      (g_pal.symbol)
+#define COL_LABEL       (g_pal.label)
+#define COL_DIM         (g_pal.dim)
+#define COL_FAINT       (g_pal.faint)
+#define COL_WHITE       (g_pal.white)
+#define COL_YELLOW      (g_pal.yellow)
+#define COL_ORANGE      (g_pal.orange)
+#define COL_LIGHTGREEN  (g_pal.lightgreen)
+#define COL_EMA         (g_pal.ema)
+#define COL_WARN_BG     (g_pal.warn_bg)
+#define COL_ORANGE_BG   (g_pal.orange_bg)
+#define COL_UP          (g_pal.up)
+#define COL_DOWN        (g_pal.down)
+#define COL_UP_BG       (g_pal.up_bg)
+#define COL_DOWN_BG     (g_pal.down_bg)
 
 // ---------------------------------------------------------------------------
 // Fetch timing
@@ -34,7 +79,9 @@
 #define FETCH_CRYPTO_MS        60000
 #define FETCH_STOCKS_MS        60000
 #define FETCH_MACRO_MS         3600000
-#define FETCH_CALENDAR_MS      120000
+#define FETCH_CALENDAR_MS      3600000  // weekly feed, refreshed hourly (the host rate-limits)
+#define CALENDAR_RETRY_MS      300000   // retry delay after a failed calendar fetch
+#define QUOTE_STALE_MS         240000   // no quote for this long while the market is open -> "DELAYED"
 #define FETCH_CANDLES_MS       120000   // each candle series refreshed every 2 min
 #define CANDLES_RETRY_MS       20000    // retry delay after a failed candle fetch
 #define FINNHUB_SPACING_MS     1100     // >= 1.1 s between Finnhub calls (60 req/min)
@@ -43,31 +90,23 @@
 // ---------------------------------------------------------------------------
 // Candles
 // ---------------------------------------------------------------------------
-#define CANDLE_MAX             64       // candles per chart (5 min each)
-#define CANDLE_INTERVAL        "5m"
-#define CHART_TICKER_DWELL_MS  5000     // time each ticker stays on the candle screen
+#define CANDLE_MAX             64       // candles per chart
 
 // ---------------------------------------------------------------------------
 // Assets
 // ---------------------------------------------------------------------------
-#define CRYPTO_COUNT        1
-#define USER_WL_STOCK_COUNT 7
-#define USER_WL_COUNT       (CRYPTO_COUNT + USER_WL_STOCK_COUNT)
-#define NASDAQ_POOL_COUNT   50
-#define ALL_STOCK_COUNT     NASDAQ_POOL_COUNT
-#define MAX_CAL_EVENTS      8
+#define WL_MAX              8        // watchlist slots (4 x 2 tiles)
+#define WL_SYMBOL_LEN       12
+#define NASDAQ_POOL_COUNT   43
+#define ALL_STOCK_MAX       (NASDAQ_POOL_COUNT + WL_MAX)   // movers pool + watchlist stocks
+#define MAX_CAL_EVENTS      24       // US medium/high events kept for the current week
 #define DATA_QUEUE_SIZE     32
-
-#define JSON_BINANCE_SZ     512
-#define JSON_FINNHUB_SZ     384
-#define JSON_MACRO_SZ       1024
-#define JSON_CALENDAR_SZ    4096
 
 #define TASK_DATA_STACK     16384
 #define TASK_WIFI_STACK     4096
 
-// bumped on screen-layout changes - forces NVS reset to update active_mask
-#define FIRMWARE_NVS_VER    13
+// bumped on screen-layout or AppSettings changes - forces NVS reset
+#define FIRMWARE_NVS_VER    15
 
 #define DBG true
 
@@ -84,8 +123,8 @@ enum AssetType  { ASSET_CRYPTO = 0, ASSET_STOCK = 1 };
 enum FetchResult { FETCH_OK = 0, FETCH_NET_ERR, FETCH_API_ERR, FETCH_JSON_ERR, FETCH_TIMEOUT, FETCH_NO_WIFI };
 
 enum DataMsgType {
-    MSG_STOCK = 0,
-    MSG_CRYPTO,
+    MSG_STOCK = 0,  // Finnhub quote: movers pool + watchlist
+    MSG_CRYPTO,     // watchlist-only quote (crypto, non-US stocks)
     MSG_MACRO,
     MSG_CALENDAR,
     MSG_WIFI,
@@ -103,20 +142,20 @@ struct AssetData {
 
 struct MacroData {
     float vix;
-    int fear_greed;
-    char fg_label[16];
-    bool valid;
+    float vix_prev;       // previous close for daily change (0 if unavailable)
+    int   fear_greed;
+    int   fg_yesterday;   // -1 if unavailable
+    int   fg_week;        // -1 if unavailable
+    char  fg_label[16];
+    bool  valid;
 };
 
 struct CalendarEvent {
-    char name[80];
-    char time_str[6];
-    unsigned long timestamp;
-    float actual;
-    float estimate;
-    float previous;
-    bool has_actual;
-    ImpactLevel impact;
+    char     name[44];
+    uint32_t timestamp;       // unix time (UTC)
+    char     forecast[10];    // as published, e.g. "0.4%", "199K"; "" when not given
+    char     previous[10];
+    uint8_t  impact;          // ImpactLevel
 };
 
 struct DataMessage {
@@ -134,7 +173,8 @@ struct Candle {
 };
 
 struct CandleSeries {
-    char     symbol[12];        // display symbol, e.g. "BTC", "AMD"
+    char     symbol[WL_SYMBOL_LEN];  // watchlist symbol, e.g. "BTC", "AMD", "PKN.WA"
+    char     interval[4];       // interval the series was fetched with ("5m", "1h", ...)
     Candle   k[CANDLE_MAX];     // oldest first
     int      count;
     uint32_t t[CANDLE_MAX];     // unix time of each candle open (gaps make spacing uneven)
@@ -142,23 +182,9 @@ struct CandleSeries {
     bool     valid;
 };
 
-static const char CRYPTO_API[CRYPTO_COUNT][12]  = { "BTCUSDT" };
-static const char CRYPTO_DISP[CRYPTO_COUNT][8]  = { "BTC" };
-
-static const char USER_WL_STOCKS[USER_WL_STOCK_COUNT][8] = {
-    "AMD", "MELI", "META", "AMZN", "TEM", "NVO", "NOW"
-};
-
-// Watchlist order = candle series order (index 0..CRYPTO_COUNT-1 are crypto)
-static const char USER_WL[USER_WL_COUNT][8] = {
-    "BTC", "AMD", "MELI", "META", "AMZN", "TEM", "NVO", "NOW"
-};
-
-// 50 tickers, fetched every 60s - fits within Finnhub 60 req/min limit
+// Movers pool, fetched every 60 s together with the watchlist stocks (Finnhub: 60 req/min).
+// Symbols that are also on the watchlist are fetched only once.
 static const char NASDAQ_POOL[NASDAQ_POOL_COUNT][8] = {
-    // User watchlist stocks
-    "AMD",  "MELI", "META", "AMZN", "TEM",
-    "NVO",  "NOW",
     // Major tech
     "AAPL", "MSFT", "NVDA", "GOOG", "TSLA",
     "AVGO", "NFLX", "ADBE", "CRM",  "ORCL",
@@ -176,7 +202,7 @@ static const char NASDAQ_POOL[NASDAQ_POOL_COUNT][8] = {
 #define URL_BINANCE        "https://api.binance.com/api/v3/ticker/24hr"
 #define URL_BINANCE_KLINES "https://api.binance.com/api/v3/klines?symbol=%s&interval=%s&limit=%d"
 #define URL_FINNHUB        "https://finnhub.io/api/v1/quote"
-#define URL_FINNHUB_CAL    "https://finnhub.io/api/v1/calendar/economic"
+#define URL_FF_CALENDAR    "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
 #define URL_YAHOO_VIX      "https://query1.finance.yahoo.com/v8/finance/chart/%5EVIX?range=1d&interval=1d"
-#define URL_CRYPTO_FNG     "https://api.alternative.me/fng/?limit=1"
-#define URL_YAHOO_CHART    "https://query1.finance.yahoo.com/v8/finance/chart/%s?range=1d&interval=%s"
+#define URL_CRYPTO_FNG     "https://api.alternative.me/fng/?limit=7"
+#define URL_YAHOO_CHART    "https://query1.finance.yahoo.com/v8/finance/chart/%s?range=%s&interval=%s"

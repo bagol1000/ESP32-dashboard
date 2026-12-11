@@ -5,18 +5,48 @@
 #include "fetch_macro.h"
 #include "fetch_calendar.h"
 #include "fetch_candles.h"
+#include "app_config.h"
 #include "secrets.h"
 
 QueueHandle_t g_data_queue = NULL;
 
 static volatile bool s_wifi_ok = false;
 
-// Fetch timestamps (millis)
-static unsigned long s_t_crypto   = 0;
-static unsigned long s_t_stock    = 0;
-static unsigned long s_t_macro    = 0;
-static unsigned long s_t_calendar = 0;
-static unsigned long s_t_finnhub  = 0;   // last Finnhub request
+// Settings snapshot owned by the data task (reloaded when app_config's generation changes)
+static AppSettings s_cfg;
+static uint32_t    s_cfg_gen = 0;
+
+// Schedule: millis() at which each job is due again
+static unsigned long s_due_quotes   = 0;   // watchlist-only quotes (crypto, non-US stocks)
+static unsigned long s_due_stocks   = 0;   // Finnhub burst
+static unsigned long s_due_macro    = 0;
+static unsigned long s_due_calendar = 0;
+static unsigned long s_t_finnhub    = 0;   // last Finnhub request
+
+static bool          s_fill_watchlist = false;   // after boot / new settings: load all charts & tiles first
+static bool          s_fill_movers    = true;    // on boot: fill remaining NASDAQ movers before periodic refreshes
+
+static bool is_due(unsigned long now, unsigned long due) { return (long)(now - due) >= 0; }
+static bool config_changed() { return app_config_generation() != s_cfg_gen; }
+
+// Adopt the current settings: new watchlist / interval -> refetch watchlist & charts right away.
+static void load_config() {
+    s_cfg_gen = app_config_generation();
+    app_config_get(s_cfg);
+    fetch_candles_configure(s_cfg);
+    const unsigned long now = millis();
+    s_due_quotes = now;
+    s_due_stocks = now;
+    s_fill_watchlist = true;
+    if (DBG) Serial.printf("[TaskData] Config applied: %d symbols, interval %s\n", s_cfg.wl_count, s_cfg.interval);
+}
+
+static void send_asset(DataMsgType type, const AssetData& d) {
+    DataMessage m;
+    m.type = type;
+    m.payload.asset = d;
+    task_manager_send(m, 50);
+}
 
 // Fetches one due candle series (if any) and notifies the UI. Returns true if it fetched.
 static bool run_due_candles() {
@@ -40,6 +70,79 @@ static void pace_finnhub() {
     s_t_finnhub = millis();
 }
 
+// Symbols for one Finnhub burst: optionally US watchlist stocks first, then the movers pool (no duplicates).
+static char s_burst[ALL_STOCK_MAX][WL_SYMBOL_LEN];
+
+static int build_burst(bool include_wl) {
+    int n = 0;
+    if (include_wl) {
+        for (int i = 0; i < s_cfg.wl_count; i++)
+            if (s_cfg.wl[i].kind == KIND_STOCK && s_cfg.wl[i].market == MKT_US)
+                strcpy(s_burst[n++], s_cfg.wl[i].symbol);
+    }
+    for (int i = 0; i < NASDAQ_POOL_COUNT; i++) {
+        bool dup = false;
+        for (int j = 0; j < s_cfg.wl_count && !dup; j++)
+            dup = (s_cfg.wl[j].kind == KIND_STOCK && s_cfg.wl[j].market == MKT_US &&
+                   strcmp(s_cfg.wl[j].symbol, NASDAQ_POOL[i]) == 0);
+        if (!dup) strcpy(s_burst[n++], NASDAQ_POOL[i]);
+    }
+    return n;
+}
+
+// Right after boot (or a settings change) fill all watchlist charts and quotes one by one,
+// then retry any candle series that failed transiently before moving on to other screens.
+static void fill_watchlist() {
+    bool candle_ok[WL_MAX] = {false};
+
+    for (int i = 0; i < s_cfg.wl_count && !config_changed(); i++) {
+        if (WiFi.status() != WL_CONNECTED) return;   // stays pending, retried when WiFi is back
+        const WlEntry& e = s_cfg.wl[i];
+
+        if (fetch_candles(i) == FETCH_OK) {
+            candle_ok[i] = true;
+            DataMessage m;
+            m.type = MSG_CANDLES;
+            m.payload.index = i;
+            task_manager_send(m, 50);
+        }
+
+        AssetData d;
+        if (e.kind == KIND_CRYPTO) {
+            char pair[WL_SYMBOL_LEN + 5];
+            snprintf(pair, sizeof(pair), "%sUSDT", e.symbol);
+            if (fetch_crypto(pair, e.symbol, d) == FETCH_OK) send_asset(MSG_CRYPTO, d);
+        } else if (e.market != MKT_US) {
+            if (fetch_yahoo_quote(e.symbol, d) == FETCH_OK) send_asset(MSG_CRYPTO, d);
+        } else {
+            // Finnhub: keep the 60 req/min spacing (the chart fetch above usually covers it)
+            const unsigned long elapsed = millis() - s_t_finnhub;
+            if (elapsed < FINNHUB_SPACING_MS) vTaskDelay(pdMS_TO_TICKS(FINNHUB_SPACING_MS - elapsed));
+            const FetchResult fr = fetch_stock(e.symbol, d);
+            s_t_finnhub = millis();
+            if (fr == FETCH_OK) send_asset(MSG_STOCK, d);
+        }
+    }
+
+    // Immediate single retry pass for any chart series that failed during initial load
+    for (int i = 0; i < s_cfg.wl_count && !config_changed(); i++) {
+        if (candle_ok[i]) continue;
+        if (WiFi.status() != WL_CONNECTED) return;
+        vTaskDelay(pdMS_TO_TICKS(200));
+        if (fetch_candles(i) == FETCH_OK) {
+            DataMessage m;
+            m.type = MSG_CANDLES;
+            m.payload.index = i;
+            task_manager_send(m, 50);
+        }
+    }
+
+    if (config_changed()) return;   // new settings arrived meanwhile: start over with them
+    s_fill_watchlist = false;
+    s_due_quotes = millis() + FETCH_CRYPTO_MS;
+    if (DBG) Serial.printf("[TaskData] Watchlist & charts filled, heap=%dKB\n", ESP.getFreeHeap() / 1024);
+}
+
 static void task_data(void* p) {
     while (WiFi.status() != WL_CONNECTED) {
         vTaskDelay(pdMS_TO_TICKS(500));
@@ -47,56 +150,25 @@ static void task_data(void* p) {
     vTaskDelay(pdMS_TO_TICKS(2000));   // let connection stabilize
 
     if (DBG) Serial.printf("[TaskData] Started, heap=%dKB\n", ESP.getFreeHeap() / 1024);
+    load_config();
 
     for (;;) {
-        unsigned long now = millis();
+        if (config_changed()) load_config();
 
         if (WiFi.status() != WL_CONNECTED) {
             vTaskDelay(pdMS_TO_TICKS(1000));
             continue;
         }
 
-        if (now - s_t_crypto >= FETCH_CRYPTO_MS || s_t_crypto == 0) {
-            s_t_crypto = now;
-            for (int i = 0; i < CRYPTO_COUNT; i++) {
-                AssetData d;
-                if (fetch_crypto(CRYPTO_API[i], CRYPTO_DISP[i], d) == FETCH_OK) {
-                    DataMessage m;
-                    m.type = MSG_CRYPTO;
-                    m.payload.asset = d;
-                    task_manager_send(m, 50);
-                }
-                vTaskDelay(pdMS_TO_TICKS(100));
-            }
-            // BTC candles first so the candle screen has data quickly after boot
-            if (candles_next_due(millis()) == 0) run_due_candles();
+        // Phase 1: load all watchlist charts and quotes first
+        if (s_fill_watchlist) {
+            fill_watchlist();
+            continue;
         }
 
-        // ~50 calls x 1.1 s = 55 s burst; due candle series are fetched inside the gaps
-        if (now - s_t_stock >= FETCH_STOCKS_MS || s_t_stock == 0) {
-            s_t_stock = now;
-            if (DBG) Serial.printf("[TaskData] Fetching %d stocks...\n", NASDAQ_POOL_COUNT);
-            for (int i = 0; i < NASDAQ_POOL_COUNT; i++) {
-                pace_finnhub();
-                AssetData d;
-                FetchResult fr = fetch_stock(NASDAQ_POOL[i], d);
-                s_t_finnhub = millis();   // spacing counts from the end of the request
-                if (fr == FETCH_OK) {
-                    DataMessage m;
-                    m.type = MSG_STOCK;
-                    m.payload.asset = d;
-                    task_manager_send(m, 50);
-                }
-            }
-            // next burst is timed from the end of this one, so bursts never run back-to-back
-            s_t_stock = millis();
-            // catch up on every candle series that became due during the burst
-            for (int n = 0; n < USER_WL_COUNT && run_due_candles(); n++) {}
-            if (DBG) Serial.printf("[TaskData] Stock burst done, heap=%dKB\n", ESP.getFreeHeap() / 1024);
-        }
-
-        if (now - s_t_macro >= FETCH_MACRO_MS || s_t_macro == 0) {
-            s_t_macro = now;
+        // Phase 2: load Macro & Calendar right away (fast, ~2-3 s total) before the long Finnhub burst
+        if (is_due(millis(), s_due_macro)) {
+            s_due_macro = millis() + FETCH_MACRO_MS;
             MacroData md;
             if (fetch_macro_data(md) == FETCH_OK) {
                 DataMessage m;
@@ -104,32 +176,87 @@ static void task_data(void* p) {
                 m.payload.macro = md;
                 task_manager_send(m, 50);
             }
-            vTaskDelay(pdMS_TO_TICKS(500));
+            vTaskDelay(pdMS_TO_TICKS(250));
         }
 
-        if (now - s_t_calendar >= FETCH_CALENDAR_MS || s_t_calendar == 0) {
-            CalendarEvent ev[MAX_CAL_EVENTS];
-            int cnt = 0;
-            pace_finnhub();   // calendar is a Finnhub endpoint too
-            FetchResult cr = fetch_calendar_events(ev, MAX_CAL_EVENTS, &cnt);
-            s_t_finnhub = millis();
-            if (cr == FETCH_OK) {
-                s_t_calendar = now;
-                DataMessage m;
-                m.type = MSG_CALENDAR;
-                task_manager_send(m, 50);
-            } else {
-                s_t_calendar = now - FETCH_CALENDAR_MS + 15000;
+        if (is_due(millis(), s_due_calendar)) {
+            const bool ok = fetch_calendar_events() == FETCH_OK;
+            s_due_calendar = millis() + (ok ? FETCH_CALENDAR_MS : CALENDAR_RETRY_MS);
+            DataMessage m;
+            m.type = MSG_CALENDAR;   // also sent on failure: the screen then says so
+            task_manager_send(m, 50);
+            vTaskDelay(pdMS_TO_TICKS(250));
+        }
+
+        // Phase 3 (on boot): fill the remaining NASDAQ movers pool without re-fetching
+        // already-loaded US watchlist stocks, then enter steady-state periodic updates.
+        if (s_fill_movers && !config_changed()) {
+            const int n = build_burst(false);
+            if (DBG) Serial.printf("[TaskData] Initial movers fill (%d stocks)...\n", n);
+            for (int i = 0; i < n && !config_changed(); i++) {
+                pace_finnhub();
+                AssetData d;
+                FetchResult fr = fetch_stock(s_burst[i], d);
+                s_t_finnhub = millis();
+                if (fr == FETCH_OK) send_asset(MSG_STOCK, d);
             }
-            vTaskDelay(pdMS_TO_TICKS(500));
+            if (!config_changed()) {
+                s_fill_movers = false;
+                s_due_stocks = millis() + FETCH_STOCKS_MS;
+                s_due_quotes = millis() + FETCH_CRYPTO_MS;
+                if (DBG) Serial.printf("[TaskData] Initial load complete, heap=%dKB\n", ESP.getFreeHeap() / 1024);
+            }
+            continue;
+        }
+
+        // ---- Steady-state periodic refreshes (only after all screens have loaded) ----
+
+        // Watchlist quotes that do not come from Finnhub: crypto (Binance), non-US stocks (Yahoo)
+        if (is_due(millis(), s_due_quotes)) {
+            s_due_quotes = millis() + FETCH_CRYPTO_MS;
+            for (int i = 0; i < s_cfg.wl_count && !config_changed(); i++) {
+                const WlEntry& e = s_cfg.wl[i];
+                AssetData d;
+                FetchResult fr;
+                if (e.kind == KIND_CRYPTO) {
+                    char pair[WL_SYMBOL_LEN + 5];
+                    snprintf(pair, sizeof(pair), "%sUSDT", e.symbol);
+                    fr = fetch_crypto(pair, e.symbol, d);
+                } else if (e.market != MKT_US) {
+                    fr = fetch_yahoo_quote(e.symbol, d);
+                } else {
+                    continue;
+                }
+                if (fr == FETCH_OK) send_asset(MSG_CRYPTO, d);
+                vTaskDelay(pdMS_TO_TICKS(100));
+            }
+            if (candles_next_due(millis()) == 0) run_due_candles();
+        }
+
+        // ~50 calls x 1.1 s = 55 s burst; due candle series are fetched inside the gaps
+        if (is_due(millis(), s_due_stocks) && !config_changed()) {
+            const int n = build_burst(true);
+            if (DBG) Serial.printf("[TaskData] Refreshing %d stocks...\n", n);
+            for (int i = 0; i < n && !config_changed(); i++) {
+                pace_finnhub();
+                AssetData d;
+                FetchResult fr = fetch_stock(s_burst[i], d);
+                s_t_finnhub = millis();   // spacing counts from the end of the request
+                if (fr == FETCH_OK) send_asset(MSG_STOCK, d);
+            }
+            // next burst is timed from the end of this one, so bursts never run back-to-back
+            s_due_stocks = millis() + FETCH_STOCKS_MS;
+            // catch up on every candle series that became due during the burst
+            for (int k = 0; k < WL_MAX && !config_changed() && run_due_candles(); k++) {}
+            if (DBG) Serial.printf("[TaskData] Stock burst done, heap=%dKB\n", ESP.getFreeHeap() / 1024);
         }
 
         // Candle series that became due outside the stock burst
-        run_due_candles();
+        if (!config_changed()) run_due_candles();
 
         static unsigned long s_diag = 0;
-        if (now - s_diag >= 30000) {
-            s_diag = now;
+        if (millis() - s_diag >= 30000) {
+            s_diag = millis();
             if (DBG) Serial.printf("[TaskData] stack=%d heap=%dKB psram=%dKB\n",
                                    uxTaskGetStackHighWaterMark(NULL),
                                    ESP.getFreeHeap() / 1024, ESP.getFreePsram() / 1024);
