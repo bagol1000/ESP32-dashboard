@@ -1,0 +1,58 @@
+# Notatki z sesji — finboard (2026-12-08 / 2026-12-09)
+
+Stan na koniec sesji (gałąź `ui-redesign`, firmware `6.1`, `FIRMWARE_NVS_VER = 15`).
+
+---
+
+## 1. Co zrobiono w tej sesji
+
+### A. Poprawka paskowych artefaktów po zimnym starcie (`SWITCH OFF → ON`)
+- **Objaw:** po wgraniu z USB (ciepły reset) oraz po naciśnięciu `RST` obraz był czysty; po wyłączeniu przełącznikiem `SWITCH` (nawet na kilka godzin) i ponownym włączeniu (ciągle na USB-C) wracały migające paski przy krawędzi, które znikały natychmiast po `RST`.
+- **Zmiany:**
+  - `lvgl_port.c` + `display_config.h`:
+    - Przeniesiono zerowanie `s_fb[0]`/`s_fb[1]`, `esp_cache_msync()` i alokację `s_lv_buf` **przed** `esp_lcd_panel_init()` (żeby nie blokować 336 µs przerwań bounce-buffera tuż po starcie DMA).
+    - Wzmocniono zimny reset ST7701: impuls `GPIO 16` (`HIGH 20 ms → LOW 50 ms → HIGH 150 ms`) przed `esp_lcd_panel_reset()`, dodano `SWRESET` (`0x01`, 150 ms) na początku `lcd_init_cmds[]`, wydłużono delay po `0x11` (Sleep Out) ze 120 ms do 200 ms, obniżono bit-bang 3-wire SPI z 500 kHz do 100 kHz.
+    - Dodano `lvgl_port_rgb_restart()` (`esp_lcd_rgb_panel_restart()` — resynchronizacja GDMA na VSYNC), wywoływane 50 ms po starcie RGB.
+  - `07_LVGL_V8_Test.ino`:
+    - `lcd_bl_pwm_bsp_init(LCD_PWM_MODE_255)` (podświetlenie OFF) przeniesione na sam początek `setup()`.
+    - Po zbudowaniu UI i wyrenderowaniu pierwszej klatki (`delay(60)`) wywoływane jest `lvgl_port_rgb_restart()`, `delay(40)` i dopiero wtedy włączane podświetlenie.
+    - Dodatkowy `lvgl_port_rgb_restart()` przy przejściu WiFi `OFFLINE → ONLINE`.
+
+### B. Tryb jasny (`light_mode`)
+- **Architektura:** osobne ustawienie niezależne od `theme` (`neon` / `classic` / `colorblind`).
+- **Zmiany:**
+  - `config.h`: `struct UiPalette g_pal`, makra `COL_*` mapowane na `g_pal.*`, przełącznik z kodu `#define UI_LIGHT_MODE` (`-1` = NVS/API, `0` = wymuś ciemny, `1` = wymuś jasny), `FIRMWARE_NVS_VER` podbite z `14` na `15`.
+  - `app_config.h` / `app_config.cpp`: pełne palety `PAL_DARK` i `PAL_LIGHT` (tło `#F7F8FA`, tekst `#11161E`, dopasowane ciemniejsze/nasycone warianty `up`/`down` i pastelowe pigułki `up_bg`/`down_bg` osobno dla każdego z 3 motywów), pole `light_mode` w `AppSettings` i `app_config_boot_light_mode()`.
+  - `api_server.cpp`: `"light_mode": true/false` w `GET`/`POST /api/v1/config` (zmiana zapisuje do NVS i ustawia `"restarting": true`).
+  - `widget_sparkline.cpp`: środek kropki końcowej na sparkline ustawiony na czystą biel `0xFFFFFF` w obu trybach.
+  - `README.md` i `CLAUDE.md`: zaktualizowana dokumentacja.
+
+### C. Weryfikacja przed zakończeniem
+- Testy hosta: `node tests/host/math.test.mjs` (12/12 PASS), `node tests/host/market.test.mjs` (10/10 PASS).
+- Kompilacja `arduino-cli` (`esp32s3` QIO/OPI/16M/huge_app): OK (`1 442 767 B` Flash / 45%, `80 892 B` RAM / 24%).
+
+---
+
+## 2. Bieżący stan do przetestowania na płytce
+
+- W `config.h` (linia 21) jest aktualnie ustawione **`#define UI_LIGHT_MODE 1`** (wymuszony tryb jasny na czas testów).
+- **Do sprawdzenia jutro na sprzęcie:**
+  1. **Stabilność po zimnym starcie:** wgrać firmware, przetestować `SWITCH OFF → ON` (krótko i po dłuższej przerwie) — czy migające paski przy krawędzi zniknęły na dobre.
+     - *Jeśli jeszcze wystąpią:* sprawdzić kolejność `0x29` (DISPON) względem `esp_lcd_panel_init()` w `lvgl_port.c` oraz zachowanie dolnego paska `y = 311..319` (`px 0..8`) w trybie jasnym (czy jasny pas na `px 0..8` nie migocze).
+  2. **Wygląd trybu jasnego:** ocenić kontrast, czytelność tekstu, pigułek, świec, sparkline'ów i Fear & Greed na fizycznym panelu ST7701 (ewentualnie dostroić odcienie w `PAL_LIGHT` w `app_config.cpp`).
+  3. **Po testach:** przywrócić `#define UI_LIGHT_MODE -1` w `config.h`, żeby tryb jasny był domyślnie sterowany z NVS/API (`POST /api/v1/config {"light_mode": true/false}`).
+  4. **Porządki w git:** zacommitować zaległe zmiany z `ui-redesign` (patrz `docs/TODO.md`).
+
+---
+
+## 3. Sesja 2026-12-10 / 2026-12-11 — Aplikacja mobilna (Lovable)
+
+- **Co zrobiono:**
+  - Zaplanowano i wygenerowano w **Lovable** (w 8 etapach + Etap 1.5 upgrade wizualny) mobilną aplikację towarzyszącą dla `finboard` w stylu **Dark Fintech + Apple Liquid Glass** (5 zakładek: `Pulpit`, `Rynki`, `Ekrany`, `Studio`, `Sprzęt`).
+  - Zakres UI obejmuje m.in.: żywy podgląd ekranu 820×320, pilota (Poprzedni/Następny/Pauza/Przypnij/Odśwież/Standby), jasność na żywo, Sceny 1-tap, Komunikat na ekran i Pomodoro, Watchlistę z gęstością siatki **`1/2/4/6/8`** (`1×1`..`4×2`) i stylem Siatka/Karty, Global Pulse, Heatmapę NASDAQ, kolejność i czas per ekran, konfigurację Świec/Kalendarza/Macro/Movers/News, motywy + kreator palety ST7701 + orientację 90°/270°, tryb nocny (`Ambient Clock`), alerty cenowe/Big Mover, multi-device, diagnostykę, OTA, Export/Import JSON oraz adapter `finboardApi.ts` (`Demo` / `Na żywo`).
+  - Nie wprowadzano zmian w kodzie firmware ESP32.
+- **Do zrobienia na kolejnej sesji (płytka + integracja aplikacji):**
+  1. **Pobranie projektu z Lovable lokalnie** — umieścić go **obok** folderu `07_LVGL_V8_Test/` (nie wewnątrz szkicu Arduino, żeby `arduino-cli` nie skanował `src/`/`node_modules/`).
+  2. **Poprawka adaptera `finboardApi.ts`:** realny `/api/v1/info` w `api_server.cpp` zwraca `uptime_sec`, `heap_kb`, `psram_kb` (już w KB) i `hostname` zamiast `uptime`/`heap`/`psram` w bajtach (`light_mode: true/false` jest zgodne).
+  3. **Serwowanie aplikacji bez blokady Mixed Content (HTTPS→HTTP):** rozważyć wgranie zbudowanego frontendu (gzip) na ESP32 (SPIFFS/LittleFS) pod `http://finboard.local/` jako PWA na telefon.
+  4. **Rozbudowa firmware płytki pod nowe funkcje z aplikacji:** m.in. gęstość Watchlisty (`1/2/4/6/8`), `POST /api/v1/control` (pilot + jasność bez zapisu NVS), `GET /api/v1/status`, indywidualne czasy per ekran, tryb nocny / Ambient Clock, alerty oraz nowe ekrany (Heatmapa NASDAQ, Global Pulse, Market News) + wciąż aktualne testy sprzętowe z sekcji 2 powyżej (`UI_LIGHT_MODE 1` w `config.h`).

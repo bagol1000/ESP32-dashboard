@@ -16,32 +16,102 @@ an economic calendar and NASDAQ movers — all fetched live over WiFi.
 
 | # | Screen | Content | Data source |
 |---|---|---|---|
-| 1 | **Watchlist** | 4×2 tiles: price, change %, intraday sparkline | Binance (BTC), Finnhub (stocks), candles below |
-| 2 | **Macro** | VIX with zone bar, crypto Fear & Greed half gauge | Yahoo Finance, alternative.me |
-| 3 | **Economic Calendar** | Time / event / prev / est / act table | Finnhub |
-| 4 | **NASDAQ Movers** | Top 3 gainers / losers with bars | Finnhub (50-stock pool) |
-| 5 | **Candles** | 5-min candles + volume, OHLC panel; cycles through all 8 watchlist tickers (5 s each) | Binance klines (BTC), Yahoo chart (stocks) |
+| 1 | **Watchlist** | Adaptive grid (2×1 to 4×2): market dot, tinted `%` pill, tabular price, gradient sparkline + baseline | Binance (crypto), Finnhub (US stocks), Yahoo (`.WA` GPW) |
+| 2 | **Macro** | VIX with daily change & 3-zone bar, Fear & Greed half-gauge with active-zone highlight & 7D history | Yahoo Finance, alternative.me |
+| 3 | **Economic Calendar** | Today (or upcoming week fallback): highlighted next event with live countdown, impact, forecast, previous | ForexFactory weekly feed |
+| 4 | **NASDAQ Movers** | Market breadth bar + Top 3 gainers / losers with tinted `%` pills and animated bars | Finnhub (43-stock pool + US watchlist stocks) |
+| 5 | **Candles** | Candles + volume + EMA(9) + nice ticks + H/L callouts, Range Bar & OHLC panel, ticker cycle bar | Binance klines (crypto), Yahoo chart (stocks) |
 
-Screens fade every 15 s (the candle screen stays until every ticker was shown). The calendar is skipped
-quickly when there are no events.
+Screens slide every 15 s (shown by a 2 px header progress bar and capsule page indicators; the candle screen
+stays until every ticker was shown). The calendar shows US events with medium or high impact ("2 stars or
+more") for the current local day, highlighting the next event with a live countdown; on quiet days without
+events today it automatically falls back to upcoming US events later in the week (`US · THIS WEEK`), and
+only skips after 6 s when nothing remains for the week.
 
-Style: pure black background, Montserrat Light numbers with dimmed cents, letter-spaced caps labels,
-hairline dividers, neon green `#00E07A` / red `#FF4757`.
+**Header status** (right side) follows the market of what is on screen:
+
+| Status | Meaning |
+|---|---|
+| `LIVE` (pulsing dot) | the market is in its regular session and quotes keep arriving |
+| `DELAYED` | market open, but no quote for 4 minutes |
+| `PRE-MARKET` / `AFTER-HOURS` | US extended hours (04:00-09:30 / 16:00-20:00 New York time) |
+| `MARKET CLOSED` | outside trading hours, weekend or exchange holiday |
+| `ONLINE` | screens without a trading session (macro, calendar) |
+| `OFFLINE` | no WiFi |
+
+Sessions: **US** 09:30-16:00 New York time, **GPW** 09:00-17:05 Warsaw time, crypto 24/7 - each with its
+own daylight-saving rules and full-day holidays (`market_hours.cpp`). On the watchlist every tile also
+has its own dot (green = open, yellow = pre/after, grey = closed).
+
+Style: pure black background with subtle elevated dark surfaces, pre-mixed opaque tinted pills (no alpha
+blending), big tabular numbers with dimmed cents, caps labels, neon green `#00E07A` / red `#FF4757`
+(two more themes selectable).
+
+### Display notes
+
+On this panel a horizontal line that is 1 px thick, and thin horizontal strokes of small text, visibly
+shimmer. So: dividers and chart grid lines are 2 px, nothing uses fine dash patterns or LVGL alpha blending,
+candles sit on a whole-pixel grid, and small text is at least 14 px SemiBold / Medium. In `lvgl_port.c`,
+rotation uses a 16×16 internal-SRAM scratch tile transpose (eliminating PSRAM cache thrashing during flush),
+pipelined VSYNC swaps, a 16 ms LVGL refresh period, and a 14 MHz pixel clock for bounce-buffer headroom.
 
 ## Architecture
 
 ```
-Core 0:  task_data   — prices 60 s, stocks burst (Finnhub, 1.1 s spacing), candles every 2 min
-                       (fetched inside the Finnhub gaps), macro 1 h, calendar 2 min
-         task_wifi   — monitors WiFi, reconnects
-Core 1:  LVGL port   — lv_timer_handler(); flush rotates 820x320 -> 320x820 into the back
+Core 0:  task_data   - watchlist quotes 60 s, Finnhub burst (1.1 s spacing), candles every 2 min
+                       (fetched inside the Finnhub gaps), macro 1 h, calendar 1 h
+         task_wifi   - monitors WiFi, reconnects
+         task_api    - HTTP/JSON settings API (see below)
+Core 1:  LVGL port   - lv_timer_handler(); only changed areas are redrawn (direct mode) and rotated into the back
                        panel framebuffer and swaps on VSYNC (double buffered, no flicker)
-         ui_consumer — drains the data queue, updates widgets, rotates screens, logs [PERF]
+         ui_consumer - drains the data queue, updates widgets, rotates screens, logs [PERF]
 ```
 
-Key files: `widget_candles.*` (custom-draw candlestick chart), `widget_sparkline.*` (canvas sparkline),
-`fetch_candles.*` (OHLCV fetch + mutex-guarded cache), `ui_common.*` (header, navigation, helpers),
+Key files: `app_config.*` (runtime settings in NVS), `api_server.*` (HTTP API), `market_hours.*`
+(sessions), `widget_candles.*` (custom-draw candlestick chart), `widget_sparkline.*`, `fetch_candles.*`
+(OHLCV fetch + mutex-guarded cache), `fetch_calendar.*`, `ui_common.*` (header, navigation, helpers),
 `ui_theme.h` (fonts), `display_config.h` (resolution + rotation).
+
+## Companion-app API
+
+Everything a user may want to change is a runtime setting (stored in NVS) behind a small HTTP/JSON API
+on the local network: `http://finboard.local` (mDNS) or the IP printed on the serial port.
+
+| Method | Path | |
+|---|---|---|
+| GET | `/api/v1/info` | name, firmware, IP, uptime, free memory |
+| GET | `/api/v1/config` | current settings + allowed values (`options`) |
+| POST | `/api/v1/config` | partial update - only the keys you send change |
+| POST | `/api/v1/restart` | reboot |
+
+```json
+{
+  "brightness": 255, "rotation_sec": 15, "auto_rotate": true,
+  "theme": "neon", "light_mode": false, "transition": "slide",
+  "screens": {"watchlist": true, "macro": true, "calendar": true, "movers": true, "chart": true},
+  "chart": {"interval": "5m", "dwell_sec": 5},
+  "watchlist": [
+    {"symbol": "BTC", "type": "crypto"},
+    {"symbol": "AMD", "type": "stock"},
+    {"symbol": "PKN.WA", "type": "stock"}
+  ]
+}
+```
+
+- `watchlist`: 1-8 entries. `crypto` = Binance base asset (quoted in USDT), `stock` = US ticker, or a
+  Yahoo symbol ending with `.WA` for the Warsaw exchange. A plain string (`"AMD"`) means a stock.
+- `chart.interval`: `1m` `5m` `15m` `30m` `1h` `1d`. `theme`: `neon` `classic` `colorblind`,
+  `light_mode`: `false` (dark) / `true` (light) — the device restarts to apply a new theme or mode.
+  `transition`: `slide` `fade` `none`.
+- Changes apply within a second or two; a new watchlist or interval refetches the data.
+- Errors come back as `400 {"error": "..."}`. CORS is open, so a browser app can call it.
+- Optional protection: add `#define API_TOKEN "something"` to `secrets.h`, then every request needs
+  the header `X-Api-Key: something`. Without it anyone on the WiFi can change the settings.
+
+```
+curl http://finboard.local/api/v1/config
+curl -X POST http://finboard.local/api/v1/config -H "Content-Type: application/json" -d "{\"chart\":{\"interval\":\"15m\"},\"rotation_sec\":20}"
+```
 
 ## Setup
 
@@ -59,11 +129,12 @@ Key files: `widget_candles.*` (custom-draw candlestick chart), `widget_sparkline
    Flash Size **16MB**, Partition Scheme **Huge APP (3MB No OTA/1MB SPIFFS)**, PSRAM **OPI PSRAM**.
    Upload.
 
-### Options (`config.h`, `display_config.h`)
+### Compile-time options (`config.h`, `display_config.h`)
 
 - `DISPLAY_ROTATION` 90 / 270 — flip if the image is upside down for your mounting.
-- `USER_WL` / `USER_WL_STOCKS` — watchlist tickers (also the candle screen tickers).
-- `CHART_TICKER_DWELL_MS`, `FETCH_CANDLES_MS`, `CANDLE_MAX` — candle screen timing / depth.
+- `UI_LIGHT_MODE` (`config.h`) — `-1` to follow NVS/API (default dark), `0` to force dark mode, `1` to force light mode from code.
+- `FETCH_CANDLES_MS`, `CANDLE_MAX` — candle refresh / depth. Defaults for the runtime settings
+  (watchlist, interval, ...) are in `app_config.cpp` (`set_defaults`).
 
 ### Fonts
 
@@ -73,11 +144,13 @@ Key files: `widget_candles.*` (custom-draw candlestick chart), `widget_sparkline
 python -I tools/gen_fonts.py <folder with Montserrat-Regular.ttf and Montserrat-Light.ttf>
 ```
 
-`font_light_*` contain only ` 0123456789.,%+-$` — don't use them for letters.
+The folder must hold Montserrat-Regular, -Light, -Medium and -SemiBold. `font_light_*` and `font_reg_*`
+contain only ` 0123456789.,%+-$` — don't use them for letters.
 
 ### Tests
 
-`node tests/host/math.test.mjs` checks the rotation mapping and price→pixel scaling used on the device.
+`node tests/host/math.test.mjs` checks the rotation mapping, price→pixel scaling and the candle grid;
+`node tests/host/market.test.mjs` checks trading sessions, DST and holidays against the tz database.
 
 ## Serial log
 

@@ -34,3 +34,13 @@ PROMPT_BUILD_FROM_SCRATCH.md
 
 # Local backups of untracked/board files
 backup/
+
+# Companion web app build outputs / dependencies
+app/**/node_modules/
+app/**/dist/
+app/**/.output/
+app/**/.nitro/
+app/**/.tanstack/
+
+# Local reference images
+plytka_wymiary.png
