@@ -4,77 +4,140 @@
 #include <cmath>
 #include "screen_chart.h"
 #include "ui_common.h"
+#include "market_hours.h"
 #include "widget_candles.h"
 
-// Left info panel (236 px) | hairline | candle widget
-static const lv_coord_t PANEL_W = 236;
-static const lv_coord_t PX      = 18;    // panel padding
+// Left elevated info panel (236 px) | 1 px divider | candlestick widget
+static const lv_coord_t PANEL_W  = 236;
+static const lv_coord_t PX       = 18;
+static const lv_coord_t TRACK_W  = PANEL_W - 2 * PX;  // 200 px
+static const lv_coord_t TRACK_Y  = 136;
+static const lv_coord_t TRACK_H  = 6;
+static const lv_coord_t MARK_W   = 4;
+static const lv_coord_t MARK_H   = 12;
 
-static lv_obj_t* s_pair    = NULL;
+static lv_obj_t* s_pair             = NULL;
 static UiPrice   s_price;
-static lv_obj_t* s_change  = NULL;
-static lv_obj_t* s_abs     = NULL;
-static lv_obj_t* s_ohlc[4] = {NULL};
-static lv_obj_t* s_updated = NULL;
-static lv_obj_t* s_candles = NULL;
+static UiPill    s_change           = {NULL, NULL};
+static lv_obj_t* s_abs              = NULL;
+static lv_obj_t* s_range_fill       = NULL;
+static lv_obj_t* s_range_mark       = NULL;
+static lv_obj_t* s_ohlc[4]          = {NULL};
+static lv_obj_t* s_updated          = NULL;
+static lv_obj_t* s_cycle[WL_MAX]    = {NULL};
+static lv_obj_t* s_candles          = NULL;
 
 lv_obj_t* screen_chart_create() {
     lv_obj_t* scr;
     lv_obj_t* cont = ui_screen_create(&scr);
 
-    s_pair = ui_caps_label(cont, "BTC / USDT", COL_LABEL);
-    lv_obj_set_pos(s_pair, PX, 16);
+    // Subtle elevated left info panel (LV_OPA_COVER, no alpha blending)
+    lv_obj_t* panel = ui_panel(cont, 0, 0, PANEL_W, CONTENT_H);
+    lv_obj_set_style_bg_color(panel, lv_color_hex(COL_SURFACE), 0);
+    lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
 
-    s_price = ui_price_create(cont, &font_light_44, &font_light_20, PX, 38);
+    // Pair label: y = 10..25 (font_semi_14 = 16 px)
+    s_pair = ui_caps_label(panel, "", COL_SYMBOL);
+    lv_obj_set_pos(s_pair, PX, 10);
 
-    s_change = ui_label(cont, "--", COL_DIM, &font_reg_16);
-    lv_obj_set_pos(s_change, PX, 92);
-    s_abs = ui_label(cont, "", COL_DIM, &font_reg_14);
-    lv_obj_align_to(s_abs, s_change, LV_ALIGN_OUT_RIGHT_BOTTOM, 10, -1);
+    // Big price: y = 36..77 (font_light_44 = 42 px)
+    s_price = ui_price_create(panel, &font_light_44, &font_reg_22, PX, 36);
 
+    // Tinted % change pill + absolute delta: y = 84..104 (font_med_16 = 17 + 4 pad = 21 px)
+    s_change = ui_pill_create(panel, "--", COL_DIM, COL_SURFACE_HI, &font_med_16, 7, 2);
+    lv_obj_set_pos(s_change.box, PX, 84);
+    s_abs = ui_label(panel, "", COL_LABEL, &font_med_16);
+    lv_obj_update_layout(s_change.box);
+    lv_obj_align_to(s_abs, s_change.box, LV_ALIGN_OUT_RIGHT_MID, 8, 0);
+
+    // Visual range bar: label y = 114..129, track y = 136..141, marker y = 133..144
+    lv_obj_t* range_lbl = ui_caps_label(panel, "RANGE", COL_LABEL);
+    lv_obj_set_pos(range_lbl, PX, 114);
+
+    lv_obj_t* track = ui_panel(panel, PX, TRACK_Y, TRACK_W, TRACK_H);
+    lv_obj_set_style_bg_color(track, lv_color_hex(COL_TRACK), 0);
+    lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(track, 3, 0);
+
+    s_range_fill = ui_panel(panel, PX, TRACK_Y, 0, TRACK_H);
+    lv_obj_set_style_bg_color(s_range_fill, lv_color_hex(COL_UP), 0);
+    lv_obj_set_style_bg_opa(s_range_fill, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(s_range_fill, 3, 0);
+    lv_obj_add_flag(s_range_fill, LV_OBJ_FLAG_HIDDEN);
+
+    s_range_mark = ui_panel(panel, PX, TRACK_Y - (MARK_H - TRACK_H) / 2, MARK_W, MARK_H);
+    lv_obj_set_style_bg_color(s_range_mark, lv_color_hex(COL_WHITE), 0);
+    lv_obj_set_style_bg_opa(s_range_mark, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(s_range_mark, 1, 0);
+    lv_obj_add_flag(s_range_mark, LV_OBJ_FLAG_HIDDEN);
+
+    // Compact 2x2 OHLC grid: row 0 = 154..190, row 1 = 198..234
     static const char* names[4] = {"OPEN", "HIGH", "LOW", "CLOSE"};
     for (int i = 0; i < 4; i++) {
-        lv_coord_t x = PX + (i % 2) * 104;
-        lv_coord_t y = 132 + (i / 2) * 50;
-        lv_obj_t* l = ui_caps_label(cont, names[i], COL_LABEL);
+        lv_coord_t x = PX + (i % 2) * 102;
+        lv_coord_t y = 154 + (i / 2) * 44;
+        lv_obj_t* l = ui_caps_label(panel, names[i], COL_LABEL);
         lv_obj_set_pos(l, x, y);
-        s_ohlc[i] = ui_label(cont, "--", COL_VALUE, &font_reg_16);
+        s_ohlc[i] = ui_label(panel, "--", COL_VALUE, &font_med_18);
         lv_obj_set_pos(s_ohlc[i], x, y + 17);
     }
 
-    s_updated = ui_caps_label(cont, "", COL_DIM);
-    lv_obj_set_pos(s_updated, PX, 252);
+    // Updated timestamp: y = 244..259
+    s_updated = ui_caps_label(panel, "", COL_LABEL);
+    lv_obj_set_pos(s_updated, PX, 244);
 
-    ui_vline(cont, PANEL_W, 10, CONTENT_H - 20, COL_DIV);
+    // Ticker cycle progress bars: y = 262..265 (up to WL_MAX = 8 x 16x4 px, crisp square edges)
+    for (int i = 0; i < WL_MAX; i++) {
+        s_cycle[i] = ui_panel(panel, PX + i * 22, 262, 16, 4);
+        lv_obj_set_style_bg_color(s_cycle[i], lv_color_hex(COL_FAINT), 0);
+        lv_obj_set_style_bg_opa(s_cycle[i], LV_OPA_COVER, 0);
+        lv_obj_add_flag(s_cycle[i], LV_OBJ_FLAG_HIDDEN);
+    }
 
-    s_candles = candles_create(cont, SCREEN_WIDTH - PANEL_W - 24, CONTENT_H - 16);
-    lv_obj_set_pos(s_candles, PANEL_W + 12, 10);
+    ui_vline(cont, PANEL_W - 1, 0, CONTENT_H, COL_DIV);
+
+    s_candles = candles_create(cont, SCREEN_WIDTH - PANEL_W - 20, CONTENT_H - 14);
+    lv_obj_set_pos(s_candles, PANEL_W + 12, 8);
 
     if (DBG) Serial.println("[ScrChart] Created");
     return scr;
 }
 
 static void fmt_level(char* buf, size_t sz, float v) {
-    if (v >= 1000.0f) ui_fmt_thousands(buf, (int)sz, lroundf(v));
-    else              snprintf(buf, sz, "%.2f", v);
+    if (v >= 1000.0f)              ui_fmt_thousands(buf, (int)sz, lroundf(v));
+    else if (v > 0.0f && v < 1.0f) snprintf(buf, sz, "%.4f", v);
+    else                           snprintf(buf, sz, "%.2f", v);
 }
 
 void screen_chart_show(int idx, const CandleSeries& s) {
     if (!s_candles) return;
 
-    char buf[32];
-    if (idx >= 0 && idx < USER_WL_COUNT) {
-        snprintf(buf, sizeof(buf), "%s / %s", USER_WL[idx], idx < CRYPTO_COUNT ? "USDT" : "USD");
+    char buf[40];
+    if (idx >= 0 && idx < g_ui_cfg.wl_count) {
+        const WlEntry& e = g_ui_cfg.wl[idx];
+        snprintf(buf, sizeof(buf), "%s / %s", e.symbol, market_currency((Market)e.market));
         ui_label_set_text_safe(s_pair, buf);
+    }
+
+    // Update ticker cycle progress bars regardless of data validity
+    for (int i = 0; i < WL_MAX; i++) {
+        if (!s_cycle[i]) continue;
+        if (i < g_ui_cfg.wl_count) {
+            lv_obj_clear_flag(s_cycle[i], LV_OBJ_FLAG_HIDDEN);
+            ui_set_bg_color_safe(s_cycle[i], (i == idx) ? COL_WHITE : COL_FAINT);
+        } else {
+            lv_obj_add_flag(s_cycle[i], LV_OBJ_FLAG_HIDDEN);
+        }
     }
 
     candles_set_data(s_candles, &s);
 
     if (!s.valid || s.count < 2) {
         ui_price_set(s_price, 0.0f);
-        ui_label_set_text_safe(s_change, "--");
-        ui_set_color_safe(s_change, COL_DIM);
+        ui_pill_set(s_change, "--", COL_DIM, COL_SURFACE_HI);
         ui_label_set_text_safe(s_abs, "");
+        lv_obj_add_flag(s_range_fill, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_range_mark, LV_OBJ_FLAG_HIDDEN);
         for (int i = 0; i < 4; i++) ui_label_set_text_safe(s_ohlc[i], "--");
         ui_label_set_text_safe(s_updated, "");
         return;
@@ -93,14 +156,36 @@ void screen_chart_show(int idx, const CandleSeries& s) {
     float diff = last.c - first.o;
     float pct = first.o > 0.0f ? diff / first.o * 100.0f : 0.0f;
     ui_fmt_change(buf, sizeof(buf), pct);
-    ui_label_set_text_safe(s_change, buf);
-    ui_set_change_color(s_change, pct);
+    uint32_t chg_fg = (pct > 0.0f) ? COL_UP : (pct < 0.0f) ? COL_DOWN : COL_LABEL;
+    ui_pill_set(s_change, buf, chg_fg, ui_change_bg_color(pct));
 
     char lvl[20];
     fmt_level(lvl, sizeof(lvl), fabsf(diff));
-    snprintf(buf, sizeof(buf), "%s%s", diff >= 0 ? "+" : "-", lvl);
+    snprintf(buf, sizeof(buf), "%s%s", diff >= 0.0f ? "+" : "-", lvl);
     ui_label_set_text_safe(s_abs, buf);
-    lv_obj_align_to(s_abs, s_change, LV_ALIGN_OUT_RIGHT_BOTTOM, 10, -1);
+    lv_obj_update_layout(s_change.box);
+    lv_obj_align_to(s_abs, s_change.box, LV_ALIGN_OUT_RIGHT_MID, 8, 0);
+
+    // Visual range bar: fill up to current price position + 4x12 white indicator marker
+    float span = hi - lo;
+    float ratio = (span > 1e-9f) ? (last.c - lo) / span : 0.5f;
+    if (ratio < 0.0f) ratio = 0.0f;
+    if (ratio > 1.0f) ratio = 1.0f;
+
+    lv_coord_t fill_w = (lv_coord_t)lroundf(ratio * (float)TRACK_W);
+    if (fill_w > 0) {
+        lv_obj_clear_flag(s_range_fill, LV_OBJ_FLAG_HIDDEN);
+        if (lv_obj_get_width(s_range_fill) != fill_w) lv_obj_set_width(s_range_fill, fill_w);
+        ui_set_bg_color_safe(s_range_fill, diff >= 0.0f ? COL_UP : COL_DOWN);
+    } else {
+        lv_obj_add_flag(s_range_fill, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    lv_coord_t mk_x = PX + fill_w - MARK_W / 2;
+    if (mk_x < PX) mk_x = PX;
+    if (mk_x > PX + TRACK_W - MARK_W) mk_x = PX + TRACK_W - MARK_W;
+    lv_obj_clear_flag(s_range_mark, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_x(s_range_mark, mk_x);
 
     const float v[4] = {first.o, hi, lo, last.c};
     for (int i = 0; i < 4; i++) {

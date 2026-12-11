@@ -8,6 +8,8 @@
 #include "secrets.h"
 #include "config.h"
 #include "app_config.h"
+#include "api_server.h"
+#include "market_hours.h"
 #include "data_manager.h"
 #include "fetch_macro.h"
 #include "fetch_calendar.h"
@@ -20,27 +22,36 @@
 #include "screen_movers.h"
 #include "screen_chart.h"
 
-static AssetData     s_wl_cache[USER_WL_COUNT];
-static int           s_wl_count = 0;
+// ---- UI-task state (only touched by ui_consumer_task, or by setup() before it starts) ----
 
-static AssetData     s_nasdaq_cache[NASDAQ_POOL_COUNT];
+static uint32_t      s_ui_gen = 0;                 // app_config generation g_ui_cfg was loaded from
+
+static AssetData     s_wl_cache[WL_MAX];           // index = watchlist position
+static unsigned long s_wl_quote_ms[WL_MAX];        // millis() of the last quote, 0 = none yet
+
+static AssetData     s_nasdaq_cache[ALL_STOCK_MAX];
 static int           s_nasdaq_count = 0;
+static unsigned long s_stock_quote_ms = 0;         // millis() of the last Finnhub quote
 
 static MacroData     s_macro;
 static CalendarEvent s_cal[MAX_CAL_EVENTS];
 static int           s_cal_count = 0;
+static CalendarState s_cal_state = CAL_LOADING;
+static int           s_cal_today = 0;              // events shown on the calendar screen
+
+static bool          s_wifi_on = false;
 
 // Candle screen state
-static bool          s_series_valid[USER_WL_COUNT] = {false};
+static bool          s_series_valid[WL_MAX] = {false};
 static CandleSeries  s_series_tmp;          // scratch copy (too big for the task stack)
 static int           s_chart_idx = -1;      // watchlist index currently on the candle screen
 static int           s_chart_shown = 0;     // tickers shown during the current visit
 static unsigned long s_chart_switch = 0;    // millis of the last ticker switch
 
-static bool is_user_wl(const char* sym) {
-    for (int i = 0; i < USER_WL_COUNT; i++)
-        if (strcmp(USER_WL[i], sym) == 0) return true;
-    return false;
+static int wl_index(const char* sym) {
+    for (int i = 0; i < g_ui_cfg.wl_count; i++)
+        if (strcmp(g_ui_cfg.wl[i].symbol, sym) == 0) return i;
+    return -1;
 }
 
 static void cache_asset(AssetData* cache, int* count, int cap, const AssetData& d) {
@@ -52,37 +63,140 @@ static void cache_asset(AssetData* cache, int* count, int cap, const AssetData& 
 
 static int valid_series_count() {
     int n = 0;
-    for (int i = 0; i < USER_WL_COUNT; i++) n += s_series_valid[i] ? 1 : 0;
+    for (int i = 0; i < g_ui_cfg.wl_count; i++) n += s_series_valid[i] ? 1 : 0;
     return n;
 }
 
 // Next watchlist index (after 'from') with candle data, or -1
 static int next_valid_series(int from) {
-    for (int k = 1; k <= USER_WL_COUNT; k++) {
-        int i = (from + k + USER_WL_COUNT) % USER_WL_COUNT;
+    const int cnt = g_ui_cfg.wl_count;
+    for (int k = 1; k <= cnt; k++) {
+        int i = (from + k + cnt) % cnt;
         if (s_series_valid[i]) return i;
     }
     return -1;
 }
 
 static void chart_set_title() {
+    char iv[4];
+    int n = 0;
+    for (; g_ui_cfg.interval[n] && n < 3; n++) iv[n] = (char)toupper((unsigned char)g_ui_cfg.interval[n]);
+    iv[n] = '\0';
+
     char t[40];
-    if (s_chart_idx >= 0)
-        snprintf(t, sizeof(t), "CANDLES \xC2\xB7 5M \xC2\xB7 %s %d/%d", USER_WL[s_chart_idx], s_chart_idx + 1, USER_WL_COUNT);
+    if (s_chart_idx >= 0 && s_chart_idx < g_ui_cfg.wl_count)
+        snprintf(t, sizeof(t), "CANDLES \xC2\xB7 %s \xC2\xB7 %s %d/%d", iv, g_ui_cfg.wl[s_chart_idx].symbol,
+                 s_chart_idx + 1, g_ui_cfg.wl_count);
     else
-        snprintf(t, sizeof(t), "CANDLES \xC2\xB7 5M");
+        snprintf(t, sizeof(t), "CANDLES \xC2\xB7 %s", iv);
     ui_set_screen_title(SCR_CHART, t);
+}
+
+// A cached series only counts if it belongs to the current watchlist entry and interval
+// (after a settings change the queue may still hold notifications for the old ones).
+static bool load_series(int idx) {
+    if (idx < 0 || idx >= g_ui_cfg.wl_count) return false;
+    if (!get_cached_candles(idx, s_series_tmp)) return false;
+    return strcmp(s_series_tmp.symbol, g_ui_cfg.wl[idx].symbol) == 0 &&
+           strcmp(s_series_tmp.interval, g_ui_cfg.interval) == 0;
 }
 
 static void chart_show(int idx) {
     s_chart_idx = idx;
-    if (idx >= 0 && get_cached_candles(idx, s_series_tmp)) {
-        screen_chart_show(idx, s_series_tmp);
-    } else {
-        memset(&s_series_tmp, 0, sizeof(s_series_tmp));
-        screen_chart_show(idx < 0 ? 0 : idx, s_series_tmp);
-    }
+    if (!load_series(idx)) memset(&s_series_tmp, 0, sizeof(s_series_tmp));
+    screen_chart_show(idx < 0 ? 0 : idx, s_series_tmp);
     chart_set_title();
+}
+
+// Loads the settings into g_ui_cfg and brings the UI in line with them. LVGL lock must be held.
+static void ui_apply_config(bool first) {
+    const AppSettings old = g_ui_cfg;
+    s_ui_gen = app_config_generation();
+    app_config_get(g_ui_cfg);
+
+    const bool data_changed = first ||
+        old.wl_count != g_ui_cfg.wl_count ||
+        memcmp(old.wl, g_ui_cfg.wl, sizeof(old.wl)) != 0 ||
+        strcmp(old.interval, g_ui_cfg.interval) != 0;
+
+    if (data_changed) {
+        memset(s_wl_cache, 0, sizeof(s_wl_cache));
+        memset(s_wl_quote_ms, 0, sizeof(s_wl_quote_ms));
+        memset(s_nasdaq_cache, 0, sizeof(s_nasdaq_cache));
+        memset(s_series_valid, 0, sizeof(s_series_valid));
+        s_nasdaq_count = 0;
+        s_chart_shown = 0;
+        if (!first) {
+            screen_watchlist_apply_config();
+            chart_show(-1);
+        }
+    }
+
+    if (!first) {
+        setUpduty(0xFF - g_ui_cfg.brightness);
+        ui_dots_update();
+        if (!app_config_is_screen_active(g_current_scr)) ui_navigate_next();
+        if (DBG) Serial.printf("[UI] Settings applied (generation %lu)\n", (unsigned long)s_ui_gen);
+    }
+}
+
+// Header status for the screen that is showing: LIVE only while the relevant market trades
+// and quotes keep arriving.
+static void update_status(unsigned long now_ms) {
+    if (!s_wifi_on) { ui_header_set_status("OFFLINE", COL_DOWN, false); return; }
+    if (g_current_scr == SCR_MACRO || g_current_scr == SCR_CALENDAR) {   // hourly data, no session
+        ui_header_set_status("ONLINE", COL_LABEL, false);
+        return;
+    }
+
+    const time_t t = time(NULL);
+    MarketSession ses = SES_CLOSED;
+    unsigned long last_quote = 0;       // newest quote among the assets the status is about
+    bool needs_clock = true;            // false when only crypto is involved
+
+    if (g_current_scr == SCR_CHART) {
+        const int i = (s_chart_idx >= 0 && s_chart_idx < g_ui_cfg.wl_count) ? s_chart_idx : 0;
+        const Market m = (Market)g_ui_cfg.wl[i].market;
+        ses = market_session(m, t);
+        last_quote = s_wl_quote_ms[i];
+        needs_clock = m != MKT_CRYPTO;
+    } else if (g_current_scr == SCR_WATCHLIST) {
+        // stocks decide (crypto never closes; its tile has its own dot): best session wins
+        static const uint8_t rank[4] = {0, 2, 3, 1};   // CLOSED < AFTER < PRE < OPEN
+        bool any_stock = false;
+        for (int i = 0; i < g_ui_cfg.wl_count; i++) {
+            if (g_ui_cfg.wl[i].kind != KIND_STOCK) continue;
+            const MarketSession s = market_session((Market)g_ui_cfg.wl[i].market, t);
+            if (!any_stock || rank[s] > rank[ses]) ses = s;
+            if (s == SES_OPEN && s_wl_quote_ms[i] > last_quote) last_quote = s_wl_quote_ms[i];
+            any_stock = true;
+        }
+        if (!any_stock) {
+            ses = SES_OPEN;
+            needs_clock = false;
+            for (int i = 0; i < g_ui_cfg.wl_count; i++)
+                if (s_wl_quote_ms[i] > last_quote) last_quote = s_wl_quote_ms[i];
+        }
+    } else {   // SCR_MOVERS: US stocks
+        ses = market_session(MKT_US, t);
+        last_quote = s_stock_quote_ms;
+    }
+
+    if (needs_clock && t < 1700000000) { ui_header_set_status("SYNCING", COL_LABEL, false); return; }
+
+    switch (ses) {
+        case SES_OPEN:
+            if (last_quote != 0 && now_ms - last_quote < QUOTE_STALE_MS)
+                ui_header_set_status("LIVE", COL_UP, true);
+            else if (last_quote == 0)
+                ui_header_set_status("LOADING", COL_LABEL, false);
+            else
+                ui_header_set_status("DELAYED", COL_YELLOW, false);
+            break;
+        case SES_PRE:   ui_header_set_status("PRE-MARKET", COL_YELLOW, false);  break;
+        case SES_AFTER: ui_header_set_status("AFTER-HOURS", COL_ORANGE, false); break;
+        default:        ui_header_set_status("MARKET CLOSED", COL_DIM, false);  break;
+    }
 }
 
 static void ui_consumer_task(void* p) {
@@ -91,43 +205,56 @@ static void ui_consumer_task(void* p) {
     unsigned long s_last_clock  = 0;
     unsigned long s_last_rotate = 0;
     unsigned long s_total_recv  = 0;
-    unsigned long s_last_badge  = 0;
+    unsigned long s_last_minute = 0;
     ScreenIndex   s_prev_scr    = g_current_scr;
+    bool          s_enter_anim  = false;   // trigger per-screen entry animation right after slide
+
+    // Pending flags persist across iterations so queue draining never stalls while
+    // widget updates are briefly deferred during a screen transition animation.
+    bool got_stock = false, got_macro = false, got_cal = false;
+    bool got_wl[WL_MAX] = {false};
+    bool got_series[WL_MAX] = {false};
 
     for (;;) {
-        bool got_stock = false, got_macro = false, got_cal = false, got_wifi = false;
-        bool wifi_on = false;
-        bool got_series[USER_WL_COUNT] = {false};
-
         if (g_data_queue) {
             DataMessage msg;
             while (xQueueReceive(g_data_queue, &msg, 0) == pdTRUE) {
                 s_total_recv++;
                 switch (msg.type) {
                     case MSG_STOCK:
-                        cache_asset(s_nasdaq_cache, &s_nasdaq_count, NASDAQ_POOL_COUNT, msg.payload.asset);
-                        if (is_user_wl(msg.payload.asset.symbol))
-                            cache_asset(s_wl_cache, &s_wl_count, USER_WL_COUNT, msg.payload.asset);
-                        got_stock = true;
+                    case MSG_CRYPTO: {
+                        const AssetData& a = msg.payload.asset;
+                        if (msg.type == MSG_STOCK) {
+                            cache_asset(s_nasdaq_cache, &s_nasdaq_count, ALL_STOCK_MAX, a);
+                            s_stock_quote_ms = millis();
+                            got_stock = true;
+                        }
+                        const int i = wl_index(a.symbol);
+                        // a stock quote must not land on a crypto tile with the same ticker, and vice versa
+                        const bool kind_ok = i >= 0 &&
+                            ((msg.type == MSG_STOCK) == (g_ui_cfg.wl[i].kind == KIND_STOCK && g_ui_cfg.wl[i].market == MKT_US));
+                        if (kind_ok) {
+                            s_wl_cache[i] = a;
+                            s_wl_quote_ms[i] = millis();
+                            got_wl[i] = true;
+                        }
                         break;
-                    case MSG_CRYPTO:
-                        cache_asset(s_wl_cache, &s_wl_count, USER_WL_COUNT, msg.payload.asset);
-                        got_stock = true;
-                        break;
+                    }
                     case MSG_MACRO:
                         s_macro = msg.payload.macro;
                         got_macro = true;
                         break;
                     case MSG_CALENDAR:
-                        get_cached_calendar(s_cal, MAX_CAL_EVENTS, &s_cal_count);
                         got_cal = true;
                         break;
-                    case MSG_WIFI:
-                        got_wifi = true;
-                        wifi_on = msg.payload.wifi.connected;
+                    case MSG_WIFI: {
+                        const bool was_on = s_wifi_on;
+                        s_wifi_on = msg.payload.wifi.connected;
+                        if (!was_on && s_wifi_on) lvgl_port_rgb_restart();
                         break;
+                    }
                     case MSG_CANDLES:
-                        if (msg.payload.index >= 0 && msg.payload.index < USER_WL_COUNT)
+                        if (msg.payload.index >= 0 && msg.payload.index < WL_MAX)
                             got_series[msg.payload.index] = true;
                         break;
                     default: break;
@@ -135,19 +262,40 @@ static void ui_consumer_task(void* p) {
             }
         }
 
+        // Let screen transitions finish smoothly without competing for lvgl_mux.
+        ui_anim_tick();
+        if (ui_anim_is_busy()) {
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
+
+        // Settings first, so the updates below are matched against the current watchlist
+        if (app_config_generation() != s_ui_gen && example_lvgl_lock(-1)) {
+            ui_apply_config(false);
+            example_lvgl_unlock();
+        }
+
         if (example_lvgl_lock(-1)) {
             unsigned long now = millis();
 
-            if (got_stock) {
-                for (int i = 0; i < s_wl_count; i++)
+            for (int i = 0; i < g_ui_cfg.wl_count; i++) {
+                if (got_wl[i]) {
+                    got_wl[i] = false;
                     if (s_wl_cache[i].valid)
-                        screen_watchlist_update(s_wl_cache[i].symbol, s_wl_cache[i].price, s_wl_cache[i].change_pct);
+                        screen_watchlist_update(i, s_wl_cache[i].price, s_wl_cache[i].change_pct);
+                }
+            }
+            screen_watchlist_tick(now);
+
+            if (got_stock) {
+                got_stock = false;
                 if (s_nasdaq_count >= 2) screen_movers_update(s_nasdaq_cache, s_nasdaq_count);
             }
 
-            for (int i = 0; i < USER_WL_COUNT; i++) {
+            for (int i = 0; i < g_ui_cfg.wl_count; i++) {
                 if (!got_series[i]) continue;
-                if (get_cached_candles(i, s_series_tmp)) {
+                got_series[i] = false;
+                if (load_series(i)) {
                     s_series_valid[i] = true;
                     screen_watchlist_update_series(i, s_series_tmp);
                     if (i == s_chart_idx || s_chart_idx < 0) chart_show(i);
@@ -155,23 +303,26 @@ static void ui_consumer_task(void* p) {
             }
 
             if (got_macro) {
-                screen_macro_update_vix(s_macro.vix);
-                screen_macro_update_fg(s_macro.fear_greed, s_macro.fg_label);
-            }
-            if (got_cal)  screen_calendar_update(s_cal, s_cal_count);
-            if (got_wifi) ui_header_set_wifi(wifi_on);
-
-            if (now - s_last_clock >= 1000) {
-                s_last_clock = now;
-                ui_header_update_clock();
-            }
-            if (now - s_last_badge >= 60000 || s_last_badge == 0) {
-                s_last_badge = now;
-                screen_movers_update_badge();
+                got_macro = false;
+                screen_macro_update(s_macro);
             }
 
-            // ---- candle screen: cycle through tickers while it is visible ----
-            if (g_current_scr != s_prev_scr) {
+            // Calendar: on new data, and once a minute so "next"/past markers, countdowns and day change stay current
+            const bool minute_tick = (now - s_last_minute >= 60000 || s_last_minute == 0);
+            if (minute_tick) s_last_minute = now;
+            if (got_cal) {
+                const bool ok = get_cached_calendar(s_cal, MAX_CAL_EVENTS, &s_cal_count);
+                s_cal_state = ok ? CAL_OK : CAL_FAILED;
+            }
+            if (got_cal || minute_tick) {
+                got_cal = false;
+                s_cal_today = screen_calendar_update(s_cal, s_cal_count, s_cal_state);
+            }
+            if (minute_tick) screen_watchlist_update_markets(time(NULL));
+
+            // ---- screen enter & candle ticker cycling ----
+            const bool scr_changed = g_current_scr != s_prev_scr;
+            if (scr_changed) {
                 if (g_current_scr == SCR_CHART) {          // entered: start the dwell timer
                     s_chart_shown = 1;
                     s_chart_switch = now;
@@ -179,33 +330,56 @@ static void ui_consumer_task(void* p) {
                     int nx = next_valid_series(s_chart_idx);
                     if (nx >= 0) chart_show(nx);
                 }
+                s_enter_anim = true;
                 s_prev_scr = g_current_scr;
             }
+            if (s_enter_anim) {
+                s_enter_anim = false;
+                if (g_current_scr == SCR_MACRO)       screen_macro_on_enter();
+                else if (g_current_scr == SCR_MOVERS) screen_movers_on_enter();
+            }
+
+            const unsigned long dwell_ms = (unsigned long)g_ui_cfg.chart_dwell_sec * 1000UL;
             const int n_valid = valid_series_count();
             if (g_current_scr == SCR_CHART && n_valid > 1 && s_chart_shown < n_valid &&
-                now - s_chart_switch >= CHART_TICKER_DWELL_MS) {
+                now - s_chart_switch >= dwell_ms) {
                 int nx = next_valid_series(s_chart_idx);
                 if (nx >= 0) chart_show(nx);
                 s_chart_shown++;
                 s_chart_switch = now;
             }
 
+            // Compute current screen dwell target (shared by progress bar and auto-rotation)
+            unsigned long rot_ms = (unsigned long)g_ui_cfg.rotation_sec * 1000UL;
+            if (g_current_scr == SCR_CALENDAR && s_cal_today == 0 && rot_ms > 6000UL) rot_ms = 6000UL;
+            if (g_current_scr == SCR_CHART && n_valid > 1) {
+                unsigned long need = (unsigned long)n_valid * dwell_ms;
+                if (need > rot_ms) rot_ms = need;
+            }
+
+            // ---- header: clock + status + progress bar (1x/s, and right away when the screen changes) ----
+            if (now - s_last_clock >= 1000 || scr_changed) {
+                if (now - s_last_clock >= 1000) {
+                    s_last_clock = now;
+                    ui_header_update_clock();
+                    ui_header_status_tick();
+                }
+                update_status(now);
+                if (g_ui_cfg.auto_rotate && s_last_rotate > 0 && rot_ms > 0) {
+                    unsigned long el = now - s_last_rotate;
+                    uint8_t pct = (el >= rot_ms) ? 100 : (uint8_t)(el * 100UL / rot_ms);
+                    ui_header_set_progress(pct);
+                } else {
+                    ui_header_set_progress(0);
+                }
+            }
+
             // ---- auto rotation ----
-            ui_anim_tick();
             if (s_last_rotate == 0) {
                 s_last_rotate = now;
-            } else {
-                unsigned long rot_ms = (unsigned long)app_config_get_rotation_sec() * 1000UL;
-                bool cal_empty = (s_cal_count == 0) || (s_cal_count == 1 && s_cal[0].timestamp == 0);
-                if (g_current_scr == SCR_CALENDAR && cal_empty) rot_ms = 5000UL;
-                if (g_current_scr == SCR_CHART && n_valid > 1) {
-                    unsigned long need = (unsigned long)n_valid * CHART_TICKER_DWELL_MS;
-                    if (need > rot_ms) rot_ms = need;
-                }
-                if (app_config_get_auto_rotate() && (now - s_last_rotate >= rot_ms)) {
-                    s_last_rotate = now;
-                    ui_navigate_next();
-                }
+            } else if (g_ui_cfg.auto_rotate && (now - s_last_rotate >= rot_ms)) {
+                s_last_rotate = now;
+                ui_navigate_next();
             }
 
             static unsigned long s_diag = 0;
@@ -228,9 +402,11 @@ static void ui_consumer_task(void* p) {
 }
 
 void setup() {
+    // Keep backlight off during cold WiFi + ST7701 bring-up (avoids boost-driver inrush)
+    lcd_bl_pwm_bsp_init(LCD_PWM_MODE_255);
     Serial.begin(115200);
     delay(500);
-    Serial.println("\n=== ESP32-S3 Financial Dashboard v6.0 (landscape) ===\n");
+    Serial.println("\n=== " FIRMWARE_NAME " v" FIRMWARE_VER " (landscape) ===\n");
     Serial.printf("[Setup] Heap: %dKB  PSRAM: %dKB\n", ESP.getFreeHeap() / 1024, ESP.getFreePsram() / 1024);
 
     // WiFi must start before LCD DMA to avoid DMA conflict
@@ -249,23 +425,25 @@ void setup() {
     if (WiFi.status() == WL_CONNECTED) Serial.printf(" OK  IP: %s\n", WiFi.localIP().toString().c_str());
     else                               Serial.println(" connecting in background...");
 
-    app_config_init();
+    app_config_init();           // settings + theme colours: must run before any UI is built
     data_manager_init();
     fetch_macro_init();
     fetch_calendar_init();
     fetch_candles_init();
-    memset(s_wl_cache, 0, sizeof(s_wl_cache));
-    memset(s_nasdaq_cache, 0, sizeof(s_nasdaq_cache));
     memset(&s_macro, 0, sizeof(s_macro));
+    s_macro.fg_yesterday = -1;
+    s_macro.fg_week = -1;
     memset(s_cal, 0, sizeof(s_cal));
 
     Serial.println("[Setup] Starting LVGL...");
     Serial.flush();
     lvgl_port_init();
-    lcd_bl_pwm_bsp_init(LCD_PWM_MODE_255);
     Serial.printf("[Setup] LVGL started, heap=%dKB psram=%dKB\n", ESP.getFreeHeap() / 1024, ESP.getFreePsram() / 1024);
 
+    s_wifi_on = (WiFi.status() == WL_CONNECTED);
+
     if (example_lvgl_lock(-1)) {
+        ui_apply_config(true);   // fills g_ui_cfg, which the screens read while they are built
         ui_init();
 
         ui_register_screen(SCR_WATCHLIST, screen_watchlist_create());
@@ -278,11 +456,15 @@ void setup() {
         ui_set_screen_title(SCR_MACRO,     "MACRO");
         ui_set_screen_title(SCR_CALENDAR,  "ECONOMIC CALENDAR");
         ui_set_screen_title(SCR_MOVERS,    "NASDAQ MOVERS");
-        ui_set_screen_badge(SCR_CALENDAR,  "US \xC2\xB7 HIGH", COL_DOWN);
+        ui_set_screen_badge(SCR_CALENDAR,  "US \xC2\xB7 MED + HIGH", COL_YELLOW);
         chart_show(-1);   // placeholders + "WAITING FOR DATA"
 
-        ui_show_screen(SCR_WATCHLIST);
-        ui_header_set_wifi(WiFi.status() == WL_CONNECTED);
+        // start on the first enabled screen
+        ScreenIndex first_scr = SCR_WATCHLIST;
+        for (int i = 0; i < SCR_COUNT; i++)
+            if (app_config_is_screen_active((ScreenIndex)i)) { first_scr = (ScreenIndex)i; break; }
+        ui_show_screen(first_scr);
+        update_status(millis());
 
         Serial.printf("[Setup] UI done, heap=%dKB psram=%dKB\n", ESP.getFreeHeap() / 1024, ESP.getFreePsram() / 1024);
         example_lvgl_unlock();
@@ -290,12 +472,19 @@ void setup() {
         Serial.println("[Setup] ERROR: LVGL lock failed!");
     }
 
+    // Let LVGL flush the first frame, resync RGB GDMA at VSYNC after all setup PSRAM allocs,
+    // then enable the backlight.
+    delay(60);
+    lvgl_port_rgb_restart();
+    delay(40);
     setUpduty(0xFF - app_config_get_brightness());
 
     task_manager_init();
-    Serial.println("[Setup] Data tasks started on Core 0");
+    api_server_init();
+    Serial.println("[Setup] Data + API tasks started on Core 0");
 
-    xTaskCreatePinnedToCore(ui_consumer_task, "ui_cons", 8192, NULL, 5, NULL, 1);
+    // Priority 3 (below LVGL's priority 5 on Core 1) so data updates never preempt animations
+    xTaskCreatePinnedToCore(ui_consumer_task, "ui_cons", 8192, NULL, 3, NULL, 1);
     Serial.println("[Setup] UI consumer task started on Core 1");
     Serial.printf("[Setup] Complete! heap=%dKB\n", ESP.getFreeHeap() / 1024);
     Serial.flush();

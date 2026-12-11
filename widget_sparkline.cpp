@@ -3,52 +3,193 @@
 #include "esp_heap_caps.h"
 #include "widget_sparkline.h"
 
+static void on_sparkline_delete(lv_event_t* e) {
+    lv_obj_t* cv = lv_event_get_target(e);
+    void* buf = lv_obj_get_user_data(cv);
+    if (buf) {
+        lv_obj_set_user_data(cv, NULL);
+        heap_caps_free(buf);
+    }
+}
+
 lv_obj_t* sparkline_create(lv_obj_t* parent, lv_coord_t w, lv_coord_t h) {
     lv_obj_t* cv = lv_canvas_create(parent);
-    size_t bytes = LV_CANVAS_BUF_SIZE_TRUE_COLOR(w, h);
-    void* buf = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!buf) {
-        if (DBG) Serial.println("[Spark] canvas buffer alloc failed");
+    lv_obj_set_user_data(cv, NULL);
+    lv_obj_add_event_cb(cv, on_sparkline_delete, LV_EVENT_DELETE, NULL);
+    sparkline_resize(cv, w, h);
+    if (!lv_obj_get_user_data(cv) && w > 0 && h > 0) {
         lv_obj_set_size(cv, w, h);
-        return cv;
     }
-    // Buffer lives as long as the screen (screens are never deleted).
-    lv_canvas_set_buffer(cv, buf, w, h, LV_IMG_CF_TRUE_COLOR);
-    lv_canvas_fill_bg(cv, lv_color_hex(COL_BG), LV_OPA_COVER);
     return cv;
 }
 
-void sparkline_set_data(lv_obj_t* cv, const CandleSeries* s) {
-    if (!cv) return;
-    lv_img_dsc_t* img = lv_canvas_get_img(cv);
-    if (!img || !img->data) return;
-    const lv_coord_t w = img->header.w, h = img->header.h;
+void sparkline_resize(lv_obj_t* cv, lv_coord_t w, lv_coord_t h) {
+    if (!cv || w <= 0 || h <= 0) return;
 
-    lv_canvas_fill_bg(cv, lv_color_hex(COL_BG), LV_OPA_COVER);
-    if (!s || !s->valid || s->count < 2) {
+    lv_img_dsc_t* img = lv_canvas_get_img(cv);
+    void* old_buf = lv_obj_get_user_data(cv);
+    if (old_buf && img && img->data == old_buf &&
+        img->header.w == (uint32_t)w && img->header.h == (uint32_t)h) {
+        lv_canvas_fill_bg(cv, lv_color_hex(COL_BG), LV_OPA_COVER);
         lv_obj_invalidate(cv);
         return;
     }
 
-    float lo = s->k[0].c, hi = s->k[0].c;
-    for (int i = 1; i < s->count; i++) {
+    size_t bytes = LV_CANVAS_BUF_SIZE_TRUE_COLOR(w, h);
+    void* new_buf = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!new_buf) {
+        if (DBG) Serial.println("[Spark] canvas buffer alloc failed");
+        return;
+    }
+
+    lv_canvas_set_buffer(cv, new_buf, w, h, LV_IMG_CF_TRUE_COLOR);
+    lv_obj_set_user_data(cv, new_buf);
+    if (old_buf) heap_caps_free(old_buf);
+
+    lv_canvas_fill_bg(cv, lv_color_hex(COL_BG), LV_OPA_COVER);
+    lv_obj_invalidate(cv);
+}
+
+void sparkline_set_data(lv_obj_t* cv, const CandleSeries* s, int trend_dir) {
+    if (!cv) return;
+    lv_img_dsc_t* img = lv_canvas_get_img(cv);
+    if (!img || !img->data) return;
+    const lv_coord_t w = img->header.w;
+    const lv_coord_t h = img->header.h;
+    if (w <= 0 || h <= 0) return;
+
+    lv_canvas_fill_bg(cv, lv_color_hex(COL_BG), LV_OPA_COVER);
+    if (!s || !s->valid || s->count < 2 || w < 8 || h < 10) {
+        lv_obj_invalidate(cv);
+        return;
+    }
+
+    const int n = (s->count > CANDLE_MAX) ? CANDLE_MAX : s->count;
+
+    float lo = s->k[0].c;
+    float hi = s->k[0].c;
+    for (int i = 1; i < n; i++) {
         if (s->k[i].c < lo) lo = s->k[i].c;
         if (s->k[i].c > hi) hi = s->k[i].c;
     }
-    const float span = (hi - lo) > 1e-9f ? (hi - lo) : 1.0f;
+    const bool flat = (hi - lo) <= 1e-9f;
+    const float span = flat ? 1.0f : (hi - lo);
+
+    // Margins keep the 2 px line and 5x5 end dot inside the canvas without clipping.
+    const lv_coord_t x_left  = 2;
+    const lv_coord_t x_right = w - 4;
+    const lv_coord_t y_top   = 4;
+    const lv_coord_t y_bot   = h - 5;
+    const lv_coord_t y_mid   = (y_top + y_bot) / 2;
 
     static lv_point_t pts[CANDLE_MAX];
-    const int n = s->count;
     for (int i = 0; i < n; i++) {
-        pts[i].x = (lv_coord_t)lroundf((float)i * (w - 1) / (float)(n - 1));
-        pts[i].y = (lv_coord_t)lroundf(2.0f + (hi - s->k[i].c) * (float)(h - 5) / span);
+        pts[i].x = x_left + (lv_coord_t)lroundf((float)i * (float)(x_right - x_left) / (float)(n - 1));
+        if (flat) {
+            pts[i].y = y_mid;
+        } else {
+            pts[i].y = y_top + (lv_coord_t)lroundf((hi - s->k[i].c) * (float)(y_bot - y_top) / span);
+        }
     }
 
+    uint32_t trend_hex;
+    if (trend_dir > 0)      trend_hex = COL_UP;
+    else if (trend_dir < 0) trend_hex = COL_DOWN;
+    else                    trend_hex = (s->k[n - 1].c >= s->k[0].c) ? COL_UP : COL_DOWN;
+
+    const lv_color_t col_trend = lv_color_hex(trend_hex);
+    lv_color_t* px = (lv_color_t*)lv_obj_get_user_data(cv);
+    if (!px) px = (lv_color_t*)img->data;
+
+    // 1) Vertical gradient area fill under the curve (~32% intensity at curve decaying to 0% at bottom).
+    // Precompute a 65-entry opaque RGB565 lookup table in integer math (no LVGL alpha blending).
+    const int tr = (int)((trend_hex >> 16) & 0xFF);
+    const int tg = (int)((trend_hex >>  8) & 0xFF);
+    const int tb = (int)( trend_hex        & 0xFF);
+    const int br = (int)((COL_BG >> 16) & 0xFF);
+    const int bg = (int)((COL_BG >>  8) & 0xFF);
+    const int bb = (int)( COL_BG        & 0xFF);
+
+    lv_color_t grad_lut[65];
+    for (int k = 0; k <= 64; k++) {
+        const int a = (k * 82) / 64;   // 0..82 out of 256 (~32% peak)
+        const uint8_t r = (uint8_t)(br + ((tr - br) * a) / 256);
+        const uint8_t g = (uint8_t)(bg + ((tg - bg) * a) / 256);
+        const uint8_t b = (uint8_t)(bb + ((tb - bb) * a) / 256);
+        grad_lut[k] = lv_color_make(r, g, b);
+    }
+
+    int seg = 0;
+    const int x_start = pts[0].x;
+    const int x_end   = pts[n - 1].x;
+    for (int x = x_start; x <= x_end; x++) {
+        while (seg < n - 2 && pts[seg + 1].x < x) seg++;
+        const int x0 = pts[seg].x;
+        const int y0 = pts[seg].y;
+        const int x1 = pts[seg + 1].x;
+        const int y1 = pts[seg + 1].y;
+        int cy;
+        if (x1 > x0) {
+            const int dx  = x1 - x0;
+            const int num = (y1 - y0) * (x - x0);
+            cy = y0 + (num >= 0 ? (num + dx / 2) / dx : (num - dx / 2) / dx);
+        } else {
+            cy = (y0 < y1) ? y0 : y1;
+        }
+        if (cy < 0) cy = 0;
+        if (cy >= h) cy = h - 1;
+
+        const int span_y = (h - 1) - cy;
+        if (span_y > 0) {
+            for (int yy = cy; yy < h; yy++) {
+                const int idx = ((h - 1 - yy) * 64) / span_y;
+                px[yy * w + x] = grad_lut[idx];
+            }
+        } else {
+            px[cy * w + x] = grad_lut[64];
+        }
+    }
+
+    // 2) 2 px dashed baseline at the first close's y (6 px dash / 5 px gap).
+    {
+        int by = pts[0].y;
+        if (by < 0) by = 0;
+        if (by > h - 2) by = h - 2;
+        const lv_color_t col_div = lv_color_hex(COL_DIV);
+        for (int x = 0; x < w; x++) {
+            if ((x % 11) < 6) {
+                px[by * w + x]       = col_div;
+                px[(by + 1) * w + x] = col_div;
+            }
+        }
+    }
+
+    // 3) 2 px trend line.
     lv_draw_line_dsc_t d;
     lv_draw_line_dsc_init(&d);
-    d.color = lv_color_hex(s->k[n - 1].c >= s->k[0].c ? COL_UP : COL_DOWN);
+    d.color = col_trend;
     d.width = 2;
     d.round_start = 1;
     d.round_end = 1;
     lv_canvas_draw_line(cv, pts, n, &d);
+
+    // 4) Crisp 5x5 end dot (colored rounded ring + pure white 3x3 core) centered on last point.
+    {
+        const int ex = pts[n - 1].x;
+        const int ey = pts[n - 1].y;
+        const lv_color_t col_core = lv_color_hex(0xFFFFFF);
+        for (int dy = -2; dy <= 2; dy++) {
+            const int yy = ey + dy;
+            if (yy < 0 || yy >= h) continue;
+            for (int dx = -2; dx <= 2; dx++) {
+                if ((dx == -2 || dx == 2) && (dy == -2 || dy == 2)) continue;   // rounded corners
+                const int xx = ex + dx;
+                if (xx < 0 || xx >= w) continue;
+                const bool core = (dx >= -1 && dx <= 1 && dy >= -1 && dy <= 1);
+                px[yy * w + xx] = core ? col_core : col_trend;
+            }
+        }
+    }
+
+    lv_obj_invalidate(cv);
 }

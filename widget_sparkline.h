@@ -3,9 +3,13 @@
 #include "config.h"
 
 // Sparkline of the candle closes. Rendered once into an lv_canvas (PSRAM buffer) when the
-// data changes, so every later frame is a plain image blit (cheap with full_refresh).
+// data changes, so every later redraw of the tile is a plain image blit.
 lv_obj_t* sparkline_create(lv_obj_t* parent, lv_coord_t w, lv_coord_t h);
 
-// Redraws from the series closes; colour = trend (last close >= first close -> UP).
+// Reallocates the PSRAM canvas buffer when size changes (skips realloc if unchanged) and clears to COL_BG.
+void sparkline_resize(lv_obj_t* cv, lv_coord_t w, lv_coord_t h);
+
+// Redraws from the series closes with gradient area fill, 2 px dashed baseline, 2 px line, and end dot.
+// trend_dir > 0 -> COL_UP, trend_dir < 0 -> COL_DOWN, trend_dir == 0 -> auto (last >= first -> UP).
 // nullptr / invalid series clears the sparkline.
-void sparkline_set_data(lv_obj_t* obj, const CandleSeries* s);
+void sparkline_set_data(lv_obj_t* cv, const CandleSeries* s, int trend_dir = 0);

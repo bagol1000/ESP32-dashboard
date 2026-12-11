@@ -3,5 +3,5 @@
 #include "config.h"
 
 lv_obj_t* screen_macro_create();
-void screen_macro_update_vix(float vix);
-void screen_macro_update_fg(int value, const char* label);
+void screen_macro_update(const MacroData& m);
+void screen_macro_on_enter();
