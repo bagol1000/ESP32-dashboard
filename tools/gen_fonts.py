@@ -4,7 +4,7 @@
 Usage:
     python -I tools/gen_fonts.py <dir-with-ttf> [output-dir]
 
-<dir-with-ttf> must contain Montserrat-Regular.ttf and Montserrat-Light.ttf
+<dir-with-ttf> must contain Montserrat-Regular.ttf, -Light.ttf, -Medium.ttf and -SemiBold.ttf
 (OFL: https://github.com/JulietaUla/Montserrat/tree/master/fonts/ttf).
 output-dir defaults to the sketch folder (parent of tools/).
 
@@ -22,12 +22,14 @@ NUM_CHARS = list(" 0123456789.,%+-$")
 
 FONTS = [
     # (name, ttf file, pixel size, charset)
-    ("font_reg_12", "Montserrat-Regular.ttf", 12, TEXT_CHARS),
-    ("font_reg_14", "Montserrat-Regular.ttf", 14, TEXT_CHARS),
-    ("font_reg_16", "Montserrat-Regular.ttf", 16, TEXT_CHARS),
-    ("font_reg_20", "Montserrat-Regular.ttf", 20, TEXT_CHARS),
-    ("font_light_20", "Montserrat-Light.ttf", 20, NUM_CHARS),
-    ("font_light_24", "Montserrat-Light.ttf", 24, NUM_CHARS),
+    # Small text uses SemiBold/Medium on purpose: strokes >= ~2 px stay readable on this panel
+    # (1 px horizontal strokes shimmer, see README "Display notes").
+    ("font_semi_14", "Montserrat-SemiBold.ttf", 14, TEXT_CHARS),
+    ("font_med_16", "Montserrat-Medium.ttf", 16, TEXT_CHARS),
+    ("font_med_18", "Montserrat-Medium.ttf", 18, TEXT_CHARS),
+    ("font_med_22", "Montserrat-Medium.ttf", 22, TEXT_CHARS),
+    ("font_reg_22", "Montserrat-Regular.ttf", 22, NUM_CHARS),
+    ("font_reg_28", "Montserrat-Regular.ttf", 28, NUM_CHARS),
     ("font_light_44", "Montserrat-Light.ttf", 44, NUM_CHARS),
     ("font_light_64", "Montserrat-Light.ttf", 64, NUM_CHARS),
 ]
@@ -67,6 +69,17 @@ def gen_font(name, ttf_path, size, chars, out_dir):
     font = ImageFont.truetype(ttf_path, size)
     chars = sorted(set(chars), key=ord)
     glyphs = [render_glyph(font, ch) for ch in chars]
+
+    # Tabular numerals: give digits 0-9 identical advance width and centre narrower glyphs
+    # (especially '1') so clocks, live prices and numeric tables never jitter horizontally.
+    digit_advs = [g[0] for ch, g in zip(chars, glyphs) if "0" <= ch <= "9"]
+    if digit_advs:
+        tab_adv = max(digit_advs)
+        for i, ch in enumerate(chars):
+            if "0" <= ch <= "9":
+                adv, bw, bh, ox, oy, data = glyphs[i]
+                shift = round((tab_adv - adv) / 32.0)  # adv is in 1/16 px
+                glyphs[i] = (tab_adv, bw, bh, ox + shift, oy, data)
 
     tops = [g[4] + g[2] for g in glyphs if g[2]]
     bottoms = [g[4] for g in glyphs if g[2]]

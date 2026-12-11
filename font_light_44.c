@@ -329,15 +329,15 @@ static const lv_font_fmt_txt_glyph_dsc_t glyph_dsc[] = {
     {.bitmap_index = 1164, .adv_w = 272, .box_w = 13, .box_h = 2, .ofs_x = 2, .ofs_y = 11} /* U+002D */,
     {.bitmap_index = 1177, .adv_w = 144, .box_w = 5, .box_h = 4, .ofs_x = 2, .ofs_y = 0} /* U+002E */,
     {.bitmap_index = 1187, .adv_w = 464, .box_w = 25, .box_h = 31, .ofs_x = 2, .ofs_y = 0} /* U+0030 */,
-    {.bitmap_index = 1575, .adv_w = 256, .box_w = 11, .box_h = 31, .ofs_x = 0, .ofs_y = 0} /* U+0031 */,
-    {.bitmap_index = 1746, .adv_w = 400, .box_w = 22, .box_h = 31, .ofs_x = 1, .ofs_y = 0} /* U+0032 */,
-    {.bitmap_index = 2087, .adv_w = 400, .box_w = 23, .box_h = 31, .ofs_x = 0, .ofs_y = 0} /* U+0033 */,
+    {.bitmap_index = 1575, .adv_w = 464, .box_w = 11, .box_h = 31, .ofs_x = 7, .ofs_y = 0} /* U+0031 */,
+    {.bitmap_index = 1746, .adv_w = 464, .box_w = 22, .box_h = 31, .ofs_x = 3, .ofs_y = 0} /* U+0032 */,
+    {.bitmap_index = 2087, .adv_w = 464, .box_w = 23, .box_h = 31, .ofs_x = 2, .ofs_y = 0} /* U+0033 */,
     {.bitmap_index = 2444, .adv_w = 464, .box_w = 28, .box_h = 31, .ofs_x = 1, .ofs_y = 0} /* U+0034 */,
-    {.bitmap_index = 2878, .adv_w = 400, .box_w = 22, .box_h = 31, .ofs_x = 1, .ofs_y = 0} /* U+0035 */,
-    {.bitmap_index = 3219, .adv_w = 416, .box_w = 24, .box_h = 31, .ofs_x = 2, .ofs_y = 0} /* U+0036 */,
-    {.bitmap_index = 3591, .adv_w = 416, .box_w = 23, .box_h = 31, .ofs_x = 1, .ofs_y = 0} /* U+0037 */,
-    {.bitmap_index = 3948, .adv_w = 448, .box_w = 24, .box_h = 31, .ofs_x = 2, .ofs_y = 0} /* U+0038 */,
-    {.bitmap_index = 4320, .adv_w = 416, .box_w = 24, .box_h = 31, .ofs_x = 1, .ofs_y = 0} /* U+0039 */
+    {.bitmap_index = 2878, .adv_w = 464, .box_w = 22, .box_h = 31, .ofs_x = 3, .ofs_y = 0} /* U+0035 */,
+    {.bitmap_index = 3219, .adv_w = 464, .box_w = 24, .box_h = 31, .ofs_x = 4, .ofs_y = 0} /* U+0036 */,
+    {.bitmap_index = 3591, .adv_w = 464, .box_w = 23, .box_h = 31, .ofs_x = 3, .ofs_y = 0} /* U+0037 */,
+    {.bitmap_index = 3948, .adv_w = 464, .box_w = 24, .box_h = 31, .ofs_x = 3, .ofs_y = 0} /* U+0038 */,
+    {.bitmap_index = 4320, .adv_w = 464, .box_w = 24, .box_h = 31, .ofs_x = 3, .ofs_y = 0} /* U+0039 */
 };
 
 static const uint16_t unicode_list_0[] = {
