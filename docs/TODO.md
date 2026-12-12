@@ -9,8 +9,9 @@ Stan na 2026-12-12 (firmware 6.2, `FIRMWARE_NVS_VER = 16`, gałąź `ui-redesign
 
 ## 1. Integracja z aplikacją na telefon
 
-Obecne API (`/api/v1/info`, `/config`, `/restart`) wystarcza do zmiany ustawień urządzenia, które już
-jest w sieci domowej. Do pełnej aplikacji brakuje (kolejność = priorytet):
+Audyt uproszczeń i zmian wymaganych pod sprzedaż jako produkt konsumencki: **`docs/CONSUMER_PRODUCT_TODO.md`**.
+
+Obecne API (`/api/v1/info`, `/config`, `/status`, `/control`, `/restart`) wystarcza do pełnego sterowania urządzeniem w sieci domowej. Do gotowego produktu brakuje (kolejność = priorytet):
 
 - [ ] **Provisioning WiFi** — SSID/hasło i klucz Finnhub są zaszyte w `secrets.h`.
       Tryb konfiguracji przy braku sieci: SoftAP + portal albo BLE (`WiFiProv`). Dane zapisane w NVS,
