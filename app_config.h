@@ -9,8 +9,10 @@
 
 enum AssetKind : uint8_t { KIND_CRYPTO = 0, KIND_STOCK = 1 };
 
-enum UiTransition : uint8_t { TRANS_SLIDE = 0, TRANS_FADE = 1, TRANS_NONE = 2, TRANS_COUNT = 3 };
+enum UiTransition : uint8_t { TRANS_SLIDE = 0, TRANS_NONE = 1, TRANS_COUNT = 2 };
 enum WlTileStyle  : uint8_t { WL_STYLE_GRID = 0, WL_STYLE_CARDS = 1, WL_STYLE_COUNT = 2 };
+
+#define BRIGHTNESS_MIN_PWM 51    // ~20% PWM (below this ST7701 backlight is barely visible)
 
 #define CHART_FLAG_EMA9    0x01
 #define CHART_FLAG_EMA20   0x02
@@ -18,11 +20,12 @@ enum WlTileStyle  : uint8_t { WL_STYLE_GRID = 0, WL_STYLE_CARDS = 1, WL_STYLE_CO
 #define CHART_FLAG_VOLUME  0x08
 #define CHART_FLAGS_ALL    (CHART_FLAG_EMA9 | CHART_FLAG_EMA20 | CHART_FLAG_RSI14 | CHART_FLAG_VOLUME)
 
-#define THEME_COUNT        3
+#define THEME_COUNT        4
+#define THEME_CUSTOM       3
 #define APP_INTERVAL_COUNT 6
 extern const char* const APP_INTERVALS[APP_INTERVAL_COUNT];     // "1m" "5m" "15m" "30m" "1h" "1d"
-extern const char* const APP_THEMES[THEME_COUNT];               // "neon" "classic" "colorblind"
-extern const char* const APP_TRANSITIONS[TRANS_COUNT];          // "slide" "fade" "none"
+extern const char* const APP_THEMES[THEME_COUNT];               // "neon" "classic" "colorblind" "custom"
+extern const char* const APP_TRANSITIONS[TRANS_COUNT];          // "slide" "none"
 extern const char* const APP_WL_STYLES[WL_STYLE_COUNT];         // "grid" "cards"
 extern const char* const APP_SCREEN_NAMES[SCR_COUNT];           // "watchlist" "macro" ...
 
@@ -33,20 +36,24 @@ struct WlEntry {
 };
 
 struct AppSettings {
-    uint8_t brightness;        // 10..255
-    uint8_t rotation_sec;      // 5..120, time per screen
-    uint8_t auto_rotate;       // 0/1
-    uint8_t active_mask;       // bit per ScreenIndex, never 0
-    uint8_t theme;             // index into APP_THEMES (applied at boot)
-    uint8_t light_mode;        // 0 = dark, 1 = light (applied at boot)
-    uint8_t transition;        // UiTransition
-    uint8_t chart_dwell_sec;   // 2..60, time per ticker on the candle screen
-    char    interval[4];       // candle interval, one of APP_INTERVALS
-    uint8_t wl_density;        // 0 = auto, or 1 / 2 / 4 / 6 / 8
-    uint8_t wl_style;          // WlTileStyle (grid / cards)
-    uint8_t chart_flags;       // CHART_FLAG_* bitmask (ema9, ema20, rsi14, volume)
-    uint8_t wl_count;          // 1..WL_MAX
-    WlEntry wl[WL_MAX];
+    uint8_t  brightness;        // BRIGHTNESS_MIN_PWM..255
+    uint8_t  rotation_sec;      // 5..120, time per screen
+    uint8_t  auto_rotate;       // 0/1
+    uint8_t  active_mask;       // bit per ScreenIndex, never 0
+    uint8_t  theme;             // index into APP_THEMES (applied at boot)
+    uint8_t  light_mode;        // 0 = dark, 1 = light (applied at boot)
+    uint8_t  transition;        // UiTransition (slide / none)
+    uint8_t  chart_dwell_sec;   // 2..60, time per ticker on the candle screen
+    char     interval[4];       // candle interval, one of APP_INTERVALS
+    uint8_t  wl_density;        // 0 = auto, or 1 / 2 / 4 / 6 / 8
+    uint8_t  wl_style;          // WlTileStyle (grid / cards)
+    uint8_t  chart_flags;       // CHART_FLAG_* bitmask (ema9, ema20, rsi14, volume)
+    uint16_t orientation;       // 90 or 270 degrees (live software rotation)
+    uint32_t custom_up;         // 0xRRGGBB when theme == THEME_CUSTOM
+    uint32_t custom_down;       // 0xRRGGBB when theme == THEME_CUSTOM
+    uint32_t custom_accent;     // 0xRRGGBB (EMA9 / indicator) when theme == THEME_CUSTOM
+    uint8_t  wl_count;          // 1..WL_MAX
+    WlEntry  wl[WL_MAX];
 };
 
 void     app_config_init();
@@ -68,3 +75,4 @@ bool     app_config_get_auto_rotate();
 bool     app_config_is_screen_active(ScreenIndex idx);
 uint8_t  app_config_boot_theme();                     // theme the UI was built with
 bool     app_config_boot_light_mode();                // appearance mode the UI was built with
+bool     app_config_needs_reboot(const AppSettings& c); // true if boot-baked look changed

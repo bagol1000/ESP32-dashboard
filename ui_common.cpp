@@ -27,7 +27,6 @@ static bool          s_anim_busy  = false;
 static unsigned long s_anim_start = 0;
 static unsigned long s_anim_guard = 0;     // ms during which another navigation is ignored
 static const uint32_t SLIDE_MS = 320;
-static const uint32_t FADE_MS  = 220;
 
 // header status ("LIVE" etc.)
 static uint32_t s_status_col   = 0;
@@ -336,8 +335,7 @@ static void navigate_load(ScreenIndex idx, bool forward) {
     if (idx >= SCR_COUNT || !g_screens[idx] || idx == g_current_scr) return;
     lv_scr_load_anim_t anim = forward ? LV_SCR_LOAD_ANIM_MOVE_LEFT : LV_SCR_LOAD_ANIM_MOVE_RIGHT;
     uint32_t ms = SLIDE_MS;
-    if (g_ui_cfg.transition == TRANS_FADE)      { anim = LV_SCR_LOAD_ANIM_FADE_ON; ms = FADE_MS; }
-    else if (g_ui_cfg.transition == TRANS_NONE) { anim = LV_SCR_LOAD_ANIM_NONE;    ms = 0; }
+    if (g_ui_cfg.transition == TRANS_NONE) { anim = LV_SCR_LOAD_ANIM_NONE; ms = 0; }
     s_anim_busy  = (ms > 0);
     s_anim_start = millis();
     s_anim_guard = ms + 120;

@@ -7,6 +7,8 @@
 static SemaphoreHandle_t s_mux = NULL;
 static QueueHandle_t     s_cmd_q = NULL;
 static RuntimeStatus     s_st;
+static OverlayCmd        s_ovl_cmd;
+static bool              s_ovl_pending = false;
 static volatile bool     s_refresh_req = false;
 static volatile bool     s_standby_cleared = false;
 
@@ -14,6 +16,8 @@ void runtime_state_init() {
     if (!s_mux) s_mux = xSemaphoreCreateMutex();
     if (!s_cmd_q) s_cmd_q = xQueueCreate(8, sizeof(ControlCmd));
     memset(&s_st, 0, sizeof(s_st));
+    memset(&s_ovl_cmd, 0, sizeof(s_ovl_cmd));
+    s_ovl_pending        = false;
     s_st.pinned_screen   = -1;
     s_st.brightness_live = app_config_get_brightness();
     s_st.auto_rotate     = app_config_get_auto_rotate();
@@ -33,6 +37,36 @@ void runtime_state_reset_watchlist(const AppSettings& cfg) {
     xSemaphoreGive(s_mux);
 }
 
+void runtime_state_sync_watchlist(const AppSettings& cfg, bool interval_changed) {
+    if (!s_mux) return;
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    WlSlotStatus prev[WL_MAX];
+    const uint8_t prev_cnt = s_st.wl_count <= WL_MAX ? s_st.wl_count : WL_MAX;
+    memcpy(prev, s_st.wl, sizeof(prev));
+
+    s_st.wl_count = cfg.wl_count <= WL_MAX ? cfg.wl_count : WL_MAX;
+    memset(s_st.wl, 0, sizeof(s_st.wl));
+    for (int i = 0; i < s_st.wl_count; i++) {
+        int old_i = -1;
+        for (int j = 0; j < prev_cnt; j++) {
+            if (prev[j].kind == cfg.wl[i].kind &&
+                strcmp(prev[j].symbol, cfg.wl[i].symbol) == 0) {
+                old_i = j;
+                break;
+            }
+        }
+        if (old_i >= 0) {
+            s_st.wl[i] = prev[old_i];
+            if (interval_changed) s_st.wl[i].candles_ok = false;
+        } else {
+            strncpy(s_st.wl[i].symbol, cfg.wl[i].symbol, WL_SYMBOL_LEN - 1);
+            s_st.wl[i].kind   = cfg.wl[i].kind;
+            s_st.wl[i].market = cfg.wl[i].market;
+        }
+    }
+    xSemaphoreGive(s_mux);
+}
+
 bool runtime_send_control(const ControlCmd& cmd) {
     if (!s_cmd_q) return false;
     return xQueueSend(s_cmd_q, &cmd, 0) == pdTRUE;
@@ -41,6 +75,27 @@ bool runtime_send_control(const ControlCmd& cmd) {
 bool runtime_poll_control(ControlCmd& out) {
     if (!s_cmd_q) return false;
     return xQueueReceive(s_cmd_q, &out, 0) == pdTRUE;
+}
+
+void runtime_send_overlay(const OverlayCmd& cmd) {
+    if (!s_mux) return;
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    s_ovl_cmd     = cmd;
+    s_ovl_pending = true;
+    xSemaphoreGive(s_mux);
+}
+
+bool runtime_take_overlay(OverlayCmd& out) {
+    if (!s_mux) return false;
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    if (!s_ovl_pending) {
+        xSemaphoreGive(s_mux);
+        return false;
+    }
+    out           = s_ovl_cmd;
+    s_ovl_pending = false;
+    xSemaphoreGive(s_mux);
+    return true;
 }
 
 void runtime_request_refresh() {

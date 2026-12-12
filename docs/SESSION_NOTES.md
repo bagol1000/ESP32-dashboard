@@ -76,3 +76,11 @@ Stan na koniec sesji (gałąź `ui-redesign`, firmware `6.1`, `FIRMWARE_NVS_VER 
 - **Weryfikacja:**
   - `node tests/host/math.test.mjs`: `15/15 PASS`, `node tests/host/market.test.mjs`: `10/10 PASS`.
   - Kompilacja `arduino-cli` (`esp32s3` QIO/OPI/16M/huge_app): OK (`1 455 819 B` Flash / 46%, `82 620 B` RAM / 25%).
+- **Poprawki po pierwszych testach na płytce (v6.3, `FIRMWARE_NVS_VER = 17`):**
+  - **Obrót 90° ↔ 270° na żywo:** `lvgl_port_set_rotation()` w `lvgl_port.c`, pole `orientation` w `AppSettings` i API (bez restartu!).
+  - **Studio → Motyw:** dodano obsługę `theme = "custom"` + `custom_colors` (`up`/`down`/`accent` z pre-miksem pigułek), naprawiono zegar trybu `auto` (realny czas zamiast stałego `"22:41"`), zabezpieczono `lookPending` przed nadpisaniem przez polling `/status`, a `applyLook` czeka na odpowiedź i restart.
+  - **Jasność 0..100% → 20..100% PWM (`51..255`):** `BRIGHTNESS_MIN_PWM = 51` (poniżej 20% podświetlenie ST7701 było nieczytelne); `Standby` nadal całkowicie wygasza ekran (`0`).
+  - **Komunikat na ekran, Pomodoro i Alert:** nowy `ui_overlay.h/.cpp` na `lv_layer_top()` + akcje `message`/`pomodoro`/`alert`/`clear_overlay` w `POST /api/v1/control` i podpięcie w `finboardStore.tsx`.
+  - **Usunięto `fade`:** w firmware i aplikacji zostały tylko przejścia `slide` i `none`.
+  - **Przyrostowe odświeżanie Watchlisty:** dodanie/usunięcie/zmiana kolejności spółki przy tym samym interwale zachowuje cache notowań, świec i pulę NASDAQ/Heatmapy — pobiera tylko nowo dodany symbol.
+  - **Uwaga dot. kompilacji:** `app/tiny-hardware-preview/node_modules/` wewnątrz folderu szkicu spowalnia skanowanie `arduino-cli` / Arduino IDE — warto przenieść folder `app/` obok `07_LVGL_V8_Test/` po zatrzymaniu `npm run dev`.

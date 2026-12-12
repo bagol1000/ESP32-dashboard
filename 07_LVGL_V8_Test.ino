@@ -17,6 +17,7 @@
 #include "fetch_candles.h"
 #include "task_manager.h"
 #include "ui_common.h"
+#include "ui_overlay.h"
 #include "screen_macro.h"
 #include "screen_watchlist.h"
 #include "screen_calendar.h"
@@ -120,19 +121,24 @@ static bool ui_apply_config(bool first) {
     s_ui_gen = app_config_generation();
     app_config_get(g_ui_cfg);
 
-    const bool data_changed = first ||
+    const bool interval_changed = first || strcmp(old.interval, g_ui_cfg.interval) != 0;
+    const bool wl_changed = first ||
         old.wl_count != g_ui_cfg.wl_count ||
-        memcmp(old.wl, g_ui_cfg.wl, sizeof(old.wl)) != 0 ||
-        strcmp(old.interval, g_ui_cfg.interval) != 0;
+        memcmp(old.wl, g_ui_cfg.wl, sizeof(old.wl)) != 0;
 
     const bool layout_changed = !first && (
         old.wl_density != g_ui_cfg.wl_density ||
         old.wl_style   != g_ui_cfg.wl_style);
 
     const bool chart_flags_changed = !first && (old.chart_flags != g_ui_cfg.chart_flags);
-    const bool resumed_rotate = !first && !old.auto_rotate && g_ui_cfg.auto_rotate;
+    const bool rot_changed         = !first && (old.orientation != g_ui_cfg.orientation);
+    const bool resumed_rotate      = !first && !old.auto_rotate && g_ui_cfg.auto_rotate;
 
-    if (data_changed) {
+    if (rot_changed) {
+        lvgl_port_set_rotation(g_ui_cfg.orientation);
+    }
+
+    if (first) {
         memset(s_wl_cache, 0, sizeof(s_wl_cache));
         memset(s_wl_quote_ms, 0, sizeof(s_wl_quote_ms));
         memset(s_nasdaq_cache, 0, sizeof(s_nasdaq_cache));
@@ -140,10 +146,58 @@ static bool ui_apply_config(bool first) {
         s_nasdaq_count = 0;
         s_chart_shown = 0;
         runtime_state_reset_watchlist(g_ui_cfg);
-        if (!first) {
-            screen_watchlist_apply_config();
-            chart_show(-1);
+    } else if (wl_changed || interval_changed) {
+        // Diff-preserving remap: keep cached quotes, sparklines & NASDAQ pool for unchanged tickers
+        AssetData     new_wl_cache[WL_MAX];
+        unsigned long new_wl_ms[WL_MAX];
+        bool          new_series_valid[WL_MAX];
+        memset(new_wl_cache, 0, sizeof(new_wl_cache));
+        memset(new_wl_ms, 0, sizeof(new_wl_ms));
+        memset(new_series_valid, 0, sizeof(new_series_valid));
+
+        char old_chart_sym[WL_SYMBOL_LEN] = "";
+        uint8_t old_chart_kind = 0;
+        if (s_chart_idx >= 0 && s_chart_idx < old.wl_count) {
+            strncpy(old_chart_sym, old.wl[s_chart_idx].symbol, sizeof(old_chart_sym) - 1);
+            old_chart_kind = old.wl[s_chart_idx].kind;
         }
+        int new_chart_idx = -1;
+
+        for (int i = 0; i < g_ui_cfg.wl_count; i++) {
+            int old_i = -1;
+            for (int j = 0; j < old.wl_count; j++) {
+                if (old.wl[j].kind == g_ui_cfg.wl[i].kind &&
+                    strcmp(old.wl[j].symbol, g_ui_cfg.wl[i].symbol) == 0) {
+                    old_i = j;
+                    break;
+                }
+            }
+            if (old_i >= 0) {
+                new_wl_cache[i]     = s_wl_cache[old_i];
+                new_wl_ms[i]        = s_wl_quote_ms[old_i];
+                new_series_valid[i] = interval_changed ? false : s_series_valid[old_i];
+            }
+            if (old_chart_sym[0] && g_ui_cfg.wl[i].kind == old_chart_kind &&
+                strcmp(g_ui_cfg.wl[i].symbol, old_chart_sym) == 0) {
+                new_chart_idx = i;
+            }
+        }
+
+        memcpy(s_wl_cache, new_wl_cache, sizeof(s_wl_cache));
+        memcpy(s_wl_quote_ms, new_wl_ms, sizeof(s_wl_quote_ms));
+        memcpy(s_series_valid, new_series_valid, sizeof(s_series_valid));
+        s_chart_shown = 0;
+        runtime_state_sync_watchlist(g_ui_cfg, interval_changed);
+
+        screen_watchlist_apply_config();
+        for (int i = 0; i < g_ui_cfg.wl_count; i++) {
+            if (s_wl_cache[i].valid)
+                screen_watchlist_update(i, s_wl_cache[i].price, s_wl_cache[i].change_pct);
+            if (s_series_valid[i] && load_series(i))
+                screen_watchlist_update_series(i, s_series_tmp);
+        }
+        if (interval_changed) chart_show(-1);
+        else                  chart_show(new_chart_idx >= 0 ? new_chart_idx : next_valid_series(-1));
     } else {
         if (layout_changed) {
             screen_watchlist_apply_config();
@@ -372,6 +426,29 @@ static void ui_consumer_task(void* p) {
                 }
             }
 
+            // ---- overlay commands (Message / Pomodoro / Alert / Clear) ----
+            OverlayCmd ovl;
+            if (runtime_take_overlay(ovl)) {
+                ctrl_handled = true;
+                switch (ovl.type) {
+                    case OVL_CMD_MESSAGE:
+                        ui_overlay_show_message(ovl.text, ovl.duration_sec);
+                        break;
+                    case OVL_CMD_POMODORO:
+                        ui_overlay_show_pomodoro(ovl.label, ovl.total_sec, ovl.remaining_sec, ovl.running);
+                        break;
+                    case OVL_CMD_ALERT:
+                        ui_overlay_show_alert(ovl.text, ovl.change_pct, ovl.price, ovl.duration_sec);
+                        break;
+                    case OVL_CMD_CLEAR:
+                        ui_overlay_clear();
+                        s_last_rotate = now;
+                        break;
+                    default: break;
+                }
+            }
+            ui_overlay_tick(now);
+
             for (int i = 0; i < g_ui_cfg.wl_count; i++) {
                 if (got_wl[i]) {
                     got_wl[i] = false;
@@ -452,7 +529,8 @@ static void ui_consumer_task(void* p) {
                 if (need > rot_ms) rot_ms = need;
             }
 
-            const bool rot_active = g_ui_cfg.auto_rotate && !s_remote_paused && s_pinned_scr < 0 && !s_standby;
+            const bool rot_active = g_ui_cfg.auto_rotate && !s_remote_paused && s_pinned_scr < 0 &&
+                                    !s_standby && !ui_overlay_is_active();
 
             // ---- header: clock + status + progress bar (1x/s, and right away when the screen changes) ----
             if (now - s_last_clock >= 1000 || scr_changed || ctrl_handled) {
@@ -543,6 +621,11 @@ void setup() {
 
     Serial.println("[Setup] Starting LVGL...");
     Serial.flush();
+    {
+        AppSettings boot_cfg;
+        app_config_get(boot_cfg);
+        lvgl_port_set_rotation(boot_cfg.orientation);
+    }
     lvgl_port_init();
     Serial.printf("[Setup] LVGL started, heap=%dKB psram=%dKB\n", ESP.getFreeHeap() / 1024, ESP.getFreePsram() / 1024);
 
@@ -551,6 +634,7 @@ void setup() {
     if (example_lvgl_lock(-1)) {
         ui_apply_config(true);   // fills g_ui_cfg, which the screens read while they are built
         ui_init();
+        ui_overlay_init();
 
         ui_register_screen(SCR_WATCHLIST, screen_watchlist_create());
         ui_register_screen(SCR_MACRO,     screen_macro_create());

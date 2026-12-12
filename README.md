@@ -84,13 +84,14 @@ on the local network: `http://finboard.local` (mDNS) or the IP printed on the se
 | GET | `/api/v1/config` | current settings + allowed values (`options`) |
 | POST | `/api/v1/config` | partial update - only the keys you send change |
 | GET | `/api/v1/status` | live screen, rotation/pin/standby state, live brightness, watchlist quotes, loading & per-symbol errors |
-| POST | `/api/v1/control` | live remote (`next`, `prev`, `goto`, `pause`, `resume`, `pin`, `unpin`, `refresh`, `standby`) & live `brightness` preview (no NVS wear) |
+| POST | `/api/v1/control` | live remote (`next`, `prev`, `goto`, `pause`, `resume`, `pin`, `unpin`, `refresh`, `standby`), overlays (`message`, `pomodoro`, `alert`, `clear_overlay`) & live `brightness` preview (no NVS wear) |
 | POST | `/api/v1/restart` | reboot |
 
 ```json
 {
   "brightness": 255, "rotation_sec": 15, "auto_rotate": true,
-  "theme": "neon", "light_mode": false, "transition": "slide",
+  "theme": "neon", "light_mode": false, "transition": "slide", "orientation": 90,
+  "custom_colors": {"up": "#00E07A", "down": "#FF4757", "accent": "#F5B041"},
   "screens": {"watchlist": true, "macro": true, "calendar": true, "movers": true, "heatmap": true, "chart": true},
   "watchlist_layout": {"density": 0, "style": "grid"},
   "chart": {"interval": "5m", "dwell_sec": 5, "ema9": true, "ema20": true, "rsi14": true, "volume": true},
@@ -104,10 +105,13 @@ on the local network: `http://finboard.local` (mDNS) or the IP printed on the se
 
 - `watchlist`: 1-8 entries. `crypto` = Binance base asset (quoted in USDT), `stock` = US ticker, or a
   Yahoo symbol ending with `.WA` for the Warsaw exchange. A plain string (`"AMD"`) means a stock.
+  Adding/removing/reordering symbols preserves cached quotes and candles for unchanged entries.
 - `watchlist_layout`: `density` = `0` (auto) or `1`/`2`/`4`/`6`/`8`; `style` = `"grid"` or `"cards"`.
-- `chart.interval`: `1m` `5m` `15m` `30m` `1h` `1d`; `ema9`, `ema20`, `rsi14`, `volume`: booleans. `theme`: `neon` `classic` `colorblind`,
-  `light_mode`: `false` (dark) / `true` (light) — the device restarts to apply a new theme or mode.
-  `transition`: `slide` `fade` `none`.
+- `chart.interval`: `1m` `5m` `15m` `30m` `1h` `1d`; `ema9`, `ema20`, `rsi14`, `volume`: booleans.
+- `theme`: `neon` `classic` `colorblind` `custom` (with `custom_colors`: `up`, `down`, `accent` as `#RRGGBB`),
+  `light_mode`: `false` (dark) / `true` (light) — the device restarts to apply a new theme, custom palette or mode.
+- `orientation`: `90` / `270` — flips the display 180° live without rebooting.
+- `transition`: `slide` `none`. `brightness`: `51..255` (app scales `0%..100%` onto `20%..100%` PWM; `standby` turns backlight off to `0`).
 - Changes apply within a second or two; a new watchlist or interval refetches the data.
 - Errors come back as `400 {"error": "..."}`. CORS is open, so a browser app can call it.
 - Optional protection: add `#define API_TOKEN "something"` to `secrets.h`, then every request needs

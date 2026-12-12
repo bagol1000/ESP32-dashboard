@@ -24,32 +24,61 @@ static unsigned long s_due_macro    = 0;
 static unsigned long s_due_calendar = 0;
 static unsigned long s_t_finnhub    = 0;   // last Finnhub request
 
-static bool          s_fill_watchlist = false;   // after boot / new settings: load all charts & tiles first
+static bool          s_fill_watchlist = false;   // after boot / new settings: load dirty charts & tiles first
+static bool          s_wl_dirty[WL_MAX] = {false}; // slots that still need initial quote+candle fetch
 static bool          s_fill_movers    = true;    // on boot: fill remaining NASDAQ movers before periodic refreshes
 
 static bool is_due(unsigned long now, unsigned long due) { return (long)(now - due) >= 0; }
 static bool config_changed() { return app_config_generation() != s_cfg_gen; }
 
-// Adopt the current settings: only refetch watchlist & charts when symbols or interval changed.
+// Adopt the current settings: only refetch newly added symbols (or all when interval changes).
 static void load_config(bool first) {
     const AppSettings prev = s_cfg;
     s_cfg_gen = app_config_generation();
     app_config_get(s_cfg);
 
-    const bool data_changed = first ||
+    const bool interval_changed = first || strcmp(prev.interval, s_cfg.interval) != 0;
+    const bool wl_changed = first ||
         prev.wl_count != s_cfg.wl_count ||
-        memcmp(prev.wl, s_cfg.wl, sizeof(prev.wl)) != 0 ||
-        strcmp(prev.interval, s_cfg.interval) != 0;
+        memcmp(prev.wl, s_cfg.wl, sizeof(prev.wl)) != 0;
 
-    if (data_changed) {
+    if (interval_changed || wl_changed) {
         fetch_candles_configure(s_cfg);
-        runtime_state_reset_watchlist(s_cfg);
-        const unsigned long now = millis();
-        s_due_quotes = now;
-        s_due_stocks = now;
-        s_fill_watchlist = true;
-        runtime_set_loading(s_fill_watchlist, s_fill_movers);
-        if (DBG) Serial.printf("[TaskData] Config applied: %d symbols, interval %s\n", s_cfg.wl_count, s_cfg.interval);
+        runtime_state_sync_watchlist(s_cfg, interval_changed);
+
+        bool any_dirty = false;
+        memset(s_wl_dirty, 0, sizeof(s_wl_dirty));
+        for (int i = 0; i < s_cfg.wl_count; i++) {
+            if (first || interval_changed) {
+                s_wl_dirty[i] = true;
+                any_dirty = true;
+            } else {
+                bool existed = false;
+                for (int j = 0; j < prev.wl_count; j++) {
+                    if (prev.wl[j].kind == s_cfg.wl[i].kind &&
+                        strcmp(prev.wl[j].symbol, s_cfg.wl[i].symbol) == 0) {
+                        existed = true;
+                        break;
+                    }
+                }
+                if (!existed) {
+                    s_wl_dirty[i] = true;
+                    any_dirty = true;
+                }
+            }
+        }
+
+        if (any_dirty) {
+            const unsigned long now = millis();
+            if (first) {
+                s_due_quotes = now;
+                s_due_stocks = now;
+            }
+            s_fill_watchlist = true;
+            runtime_set_loading(s_fill_watchlist, s_fill_movers);
+        }
+        if (DBG) Serial.printf("[TaskData] Config applied: %d symbols, interval %s (dirty=%d)\n",
+                               s_cfg.wl_count, s_cfg.interval, any_dirty ? 1 : 0);
     }
 }
 
@@ -119,6 +148,7 @@ static void fill_watchlist() {
     bool candle_ok[WL_MAX] = {false};
 
     for (int i = 0; i < s_cfg.wl_count && !config_changed(); i++) {
+        if (!s_wl_dirty[i]) { candle_ok[i] = true; continue; }
         if (WiFi.status() != WL_CONNECTED) return;   // stays pending, retried when WiFi is back
         const WlEntry& e = s_cfg.wl[i];
 
@@ -154,6 +184,7 @@ static void fill_watchlist() {
             runtime_report_quote(i, e.symbol, &d, fr, millis());
             if (fr == FETCH_OK) send_asset(MSG_STOCK, d);
         }
+        s_wl_dirty[i] = false;
     }
 
     // Immediate single retry pass for any chart series that failed during initial load
@@ -193,6 +224,7 @@ static void task_data(void* p) {
             s_due_quotes = now;
             s_due_stocks = now;
             fetch_candles_mark_all_due();
+            for (int i = 0; i < s_cfg.wl_count; i++) s_wl_dirty[i] = true;
             s_fill_watchlist = true;
             runtime_set_loading(s_fill_watchlist, s_fill_movers);
             if (DBG) Serial.println("[TaskData] Manual refresh requested");

@@ -108,7 +108,7 @@ extern UiPalette g_pal;
 #define TASK_WIFI_STACK     4096
 
 // bumped on screen-layout or AppSettings changes - forces NVS reset
-#define FIRMWARE_NVS_VER    16
+#define FIRMWARE_NVS_VER    17
 
 #define DBG true
 

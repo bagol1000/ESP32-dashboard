@@ -8,16 +8,37 @@
 // block on lvgl_mux or stall rendering.
 
 enum ControlAction : uint8_t {
-    CTRL_NONE    = 0,
-    CTRL_NEXT    = 1,
-    CTRL_PREV    = 2,
-    CTRL_GOTO    = 3,
-    CTRL_PAUSE   = 4,
-    CTRL_RESUME  = 5,
-    CTRL_PIN     = 6,
-    CTRL_UNPIN   = 7,
-    CTRL_REFRESH = 8,
-    CTRL_STANDBY = 9
+    CTRL_NONE          = 0,
+    CTRL_NEXT          = 1,
+    CTRL_PREV          = 2,
+    CTRL_GOTO          = 3,
+    CTRL_PAUSE         = 4,
+    CTRL_RESUME        = 5,
+    CTRL_PIN           = 6,
+    CTRL_UNPIN         = 7,
+    CTRL_REFRESH       = 8,
+    CTRL_STANDBY       = 9,
+    CTRL_CLEAR_OVERLAY = 10
+};
+
+enum OverlayCmdType : uint8_t {
+    OVL_CMD_NONE     = 0,
+    OVL_CMD_MESSAGE  = 1,
+    OVL_CMD_POMODORO = 2,
+    OVL_CMD_ALERT    = 3,
+    OVL_CMD_CLEAR    = 4
+};
+
+struct OverlayCmd {
+    OverlayCmdType type;
+    char           text[64];
+    char           label[24];
+    uint32_t       total_sec;
+    uint32_t       remaining_sec;
+    uint32_t       duration_sec;
+    float          change_pct;
+    float          price;
+    bool           running;
 };
 
 struct ControlCmd {
@@ -57,10 +78,14 @@ struct RuntimeStatus {
 
 void runtime_state_init();
 void runtime_state_reset_watchlist(const AppSettings& cfg);
+// Remaps existing watchlist statuses by (symbol, kind) without wiping unchanged symbols.
+void runtime_state_sync_watchlist(const AppSettings& cfg, bool interval_changed);
 
 // Remote control channel (Core 0 -> Core 1 / task_data)
 bool runtime_send_control(const ControlCmd& cmd);
 bool runtime_poll_control(ControlCmd& out);
+void runtime_send_overlay(const OverlayCmd& cmd);
+bool runtime_take_overlay(OverlayCmd& out);
 void runtime_request_refresh();
 bool runtime_take_refresh_request();
 

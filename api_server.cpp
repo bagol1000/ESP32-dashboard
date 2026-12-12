@@ -50,15 +50,41 @@ static int index_of(const char* const* list, int n, const char* value) {
     return -1;
 }
 
+static bool parse_hex_rgb(const char* s, uint32_t& out) {
+    if (!s || s[0] != '#' || strlen(s) != 7) return false;
+    uint32_t v = 0;
+    for (int i = 1; i <= 6; i++) {
+        char c = s[i];
+        int d = (c >= '0' && c <= '9') ? (c - '0')
+              : (c >= 'a' && c <= 'f') ? (c - 'a' + 10)
+              : (c >= 'A' && c <= 'F') ? (c - 'A' + 10) : -1;
+        if (d < 0) return false;
+        v = (v << 4) | (uint32_t)d;
+    }
+    out = v;
+    return true;
+}
+
+static void fmt_hex_rgb(uint32_t rgb, char* buf, size_t sz) {
+    snprintf(buf, sz, "#%06lX", (unsigned long)(rgb & 0xFFFFFFU));
+}
+
 // ---------------------------------------------------------------- JSON <-> settings
 
 static void config_to_json(const AppSettings& c, JsonDocument& doc) {
     doc["brightness"]   = c.brightness;
     doc["rotation_sec"] = c.rotation_sec;
     doc["auto_rotate"]  = c.auto_rotate != 0;
-    doc["theme"]        = APP_THEMES[c.theme];
+    doc["theme"]        = APP_THEMES[c.theme < THEME_COUNT ? c.theme : 0];
     doc["light_mode"]   = c.light_mode != 0;
-    doc["transition"]   = APP_TRANSITIONS[c.transition];
+    doc["transition"]   = APP_TRANSITIONS[c.transition < TRANS_COUNT ? c.transition : 0];
+    doc["orientation"]  = c.orientation;
+
+    JsonObject cc = doc["custom_colors"].to<JsonObject>();
+    char hex[8];
+    fmt_hex_rgb(c.custom_up, hex, sizeof(hex));     cc["up"]     = hex;
+    fmt_hex_rgb(c.custom_down, hex, sizeof(hex));   cc["down"]   = hex;
+    fmt_hex_rgb(c.custom_accent, hex, sizeof(hex)); cc["accent"] = hex;
 
     JsonObject screens = doc["screens"].to<JsonObject>();
     for (int i = 0; i < SCR_COUNT; i++) screens[APP_SCREEN_NAMES[i]] = (c.active_mask & (1 << i)) != 0;
@@ -95,6 +121,9 @@ static void config_to_json(const AppSettings& c, JsonDocument& doc) {
     for (unsigned i = 0; i < sizeof(densities); i++) a.add(densities[i]);
     a = opt["watchlist_styles"].to<JsonArray>();
     for (int i = 0; i < WL_STYLE_COUNT; i++) a.add(APP_WL_STYLES[i]);
+    a = opt["orientations"].to<JsonArray>();
+    a.add(90);
+    a.add(270);
     opt["watchlist_max"] = WL_MAX;
 }
 
@@ -129,6 +158,21 @@ static const char* json_to_config(JsonDocument& doc, AppSettings& c) {
         const int i = index_of(APP_TRANSITIONS, TRANS_COUNT, doc["transition"] | "");
         if (i < 0) return "unknown transition";
         c.transition = (uint8_t)i;
+    }
+    if (!doc["orientation"].isNull()) {
+        const int rot = doc["orientation"] | -1;
+        if (rot != 90 && rot != 270) return "orientation must be 90 or 270";
+        c.orientation = (uint16_t)rot;
+    }
+    if (!doc["custom_colors"].isNull()) {
+        JsonObject cc = doc["custom_colors"];
+        if (cc.isNull()) return "custom_colors must be an object";
+        if (!cc["up"].isNull() && !parse_hex_rgb(cc["up"] | "", c.custom_up))
+            return "custom_colors.up must be #RRGGBB";
+        if (!cc["down"].isNull() && !parse_hex_rgb(cc["down"] | "", c.custom_down))
+            return "custom_colors.down must be #RRGGBB";
+        if (!cc["accent"].isNull() && !parse_hex_rgb(cc["accent"] | "", c.custom_accent))
+            return "custom_colors.accent must be #RRGGBB";
     }
     if (!doc["screens"].isNull()) {
         JsonObject s = doc["screens"];
@@ -246,9 +290,8 @@ static void handle_post_config() {
     app_config_get(c);
     JsonDocument out;
     config_to_json(c, out);
-    // colours are baked into the widgets when the UI is built, so a new theme/mode needs a reboot
-    const bool restart = (c.theme != app_config_boot_theme()) ||
-                         ((c.light_mode != 0) != app_config_boot_light_mode());
+    // colours are baked into the widgets when the UI is built, so a new theme/mode/custom palette needs a reboot
+    const bool restart = app_config_needs_reboot(c);
     out["restarting"] = restart;
     send_json(200, out);
     if (restart) s_restart_pending = true;
@@ -354,6 +397,52 @@ static void handle_control() {
                 if (!in["on"].is<bool>()) { send_error(400, "on must be true or false"); return; }
                 cmd.flag = in["on"].as<bool>() ? 1 : 0;
             }
+        } else if (strcmp(act, "message") == 0) {
+            const char* txt = in["text"] | "";
+            if (!txt[0]) { send_error(400, "message requires non-empty text"); return; }
+            OverlayCmd ovl;
+            memset(&ovl, 0, sizeof(ovl));
+            ovl.type = OVL_CMD_MESSAGE;
+            strncpy(ovl.text, txt, sizeof(ovl.text) - 1);
+            const long dur = in["duration_sec"] | 0L;
+            ovl.duration_sec = (dur > 0) ? (uint32_t)dur : 0UL;
+            runtime_send_overlay(ovl);
+            did_any = true;
+            cmd.action = CTRL_NONE;
+        } else if (strcmp(act, "pomodoro") == 0) {
+            OverlayCmd ovl;
+            memset(&ovl, 0, sizeof(ovl));
+            ovl.type = OVL_CMD_POMODORO;
+            const char* lbl = in["label"] | "FOCUS";
+            strncpy(ovl.label, lbl, sizeof(ovl.label) - 1);
+            const long tot = in["total_sec"] | 1500L;
+            const long rem = in["remaining_sec"].isNull() ? tot : (in["remaining_sec"] | tot);
+            ovl.total_sec     = (tot > 0) ? (uint32_t)tot : 1500UL;
+            ovl.remaining_sec = (rem >= 0) ? (uint32_t)rem : 0UL;
+            ovl.running       = in["running"].isNull() ? true : in["running"].as<bool>();
+            runtime_send_overlay(ovl);
+            did_any = true;
+            cmd.action = CTRL_NONE;
+        } else if (strcmp(act, "alert") == 0) {
+            OverlayCmd ovl;
+            memset(&ovl, 0, sizeof(ovl));
+            ovl.type = OVL_CMD_ALERT;
+            const char* sym = in["symbol"] | "ALERT";
+            strncpy(ovl.text, sym, sizeof(ovl.text) - 1);
+            ovl.change_pct   = in["change_pct"] | 0.0f;
+            ovl.price        = in["price"] | 0.0f;
+            const long dur   = in["duration_sec"] | 15L;
+            ovl.duration_sec = (dur > 0) ? (uint32_t)dur : 15UL;
+            runtime_send_overlay(ovl);
+            did_any = true;
+            cmd.action = CTRL_NONE;
+        } else if (strcmp(act, "clear_overlay") == 0) {
+            OverlayCmd ovl;
+            memset(&ovl, 0, sizeof(ovl));
+            ovl.type = OVL_CMD_CLEAR;
+            runtime_send_overlay(ovl);
+            did_any = true;
+            cmd.action = CTRL_NONE;
         } else {
             send_error(400, "unknown action");
             return;
@@ -361,10 +450,11 @@ static void handle_control() {
 
         if (cmd.action == CTRL_REFRESH) {
             runtime_request_refresh();
-        } else {
+            did_any = true;
+        } else if (cmd.action != CTRL_NONE) {
             runtime_send_control(cmd);
+            did_any = true;
         }
-        did_any = true;
     }
 
     if (!did_any) { send_error(400, "specify action and/or brightness"); return; }

@@ -15,6 +15,6 @@
 #define API_PORT        80
 #define API_MDNS_NAME   "finboard"
 #define FIRMWARE_NAME   "ESP32-S3 Financial Dashboard"
-#define FIRMWARE_VER    "6.2"
+#define FIRMWARE_VER    "6.3"
 
 void api_server_init();   // starts the "api" task (core 0); the server comes up once WiFi is connected

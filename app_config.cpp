@@ -6,8 +6,8 @@
 #include "app_config.h"
 
 const char* const APP_INTERVALS[APP_INTERVAL_COUNT] = {"1m", "5m", "15m", "30m", "1h", "1d"};
-const char* const APP_THEMES[THEME_COUNT]           = {"neon", "classic", "colorblind"};
-const char* const APP_TRANSITIONS[TRANS_COUNT]      = {"slide", "fade", "none"};
+const char* const APP_THEMES[THEME_COUNT]           = {"neon", "classic", "colorblind", "custom"};
+const char* const APP_TRANSITIONS[TRANS_COUNT]      = {"slide", "none"};
 const char* const APP_WL_STYLES[WL_STYLE_COUNT]     = {"grid", "cards"};
 const char* const APP_SCREEN_NAMES[SCR_COUNT]       = {"watchlist", "macro", "calendar", "movers", "heatmap", "chart"};
 
@@ -68,23 +68,33 @@ static const UiPalette PAL_LIGHT = {
     0xFDE2E6,   // down_bg
 };
 
-// up / down colours (and pre-mixed pill backgrounds) per theme, [dark=0, light=1]
-static const uint32_t THEME_UP[2][THEME_COUNT] = {
+// up / down colours (and pre-mixed pill backgrounds) per built-in theme, [dark=0, light=1]
+static const uint32_t THEME_UP[2][3] = {
     {0x00E07A, 0x26A69A, 0x3D9BFF},   // dark
     {0x00994F, 0x147D72, 0x1A6BDB},   // light
 };
-static const uint32_t THEME_DOWN[2][THEME_COUNT] = {
+static const uint32_t THEME_DOWN[2][3] = {
     {0xFF4757, 0xEF5350, 0xFF9F1C},   // dark
     {0xD92337, 0xC63330, 0xC46500},   // light
 };
-static const uint32_t THEME_UP_BG[2][THEME_COUNT] = {
+static const uint32_t THEME_UP_BG[2][3] = {
     {0x052918, 0x08221F, 0x0B1E33},   // dark
     {0xDDF7E8, 0xDCF2EE, 0xDCEBFF},   // light
 };
-static const uint32_t THEME_DOWN_BG[2][THEME_COUNT] = {
+static const uint32_t THEME_DOWN_BG[2][3] = {
     {0x2E0D12, 0x2C1110, 0x2E1D05},   // dark
     {0xFDE2E6, 0xFBE3E2, 0xFEF0D6},   // light
 };
+
+// Pre-mixes fg over bg by ratio (0..256) to produce opaque tinted pill fills for custom palettes.
+static uint32_t mix_rgb(uint32_t fg, uint32_t bg, int alpha_256) {
+    const int fr = (int)((fg >> 16) & 0xFF), fg_ = (int)((fg >> 8) & 0xFF), fb = (int)(fg & 0xFF);
+    const int br = (int)((bg >> 16) & 0xFF), bg_ = (int)((bg >> 8) & 0xFF), bb = (int)(bg & 0xFF);
+    const uint32_t r = (uint32_t)(br + ((fr - br) * alpha_256) / 256);
+    const uint32_t g = (uint32_t)(bg_ + ((fg_ - bg_) * alpha_256) / 256);
+    const uint32_t b = (uint32_t)(bb + ((fb - bb) * alpha_256) / 256);
+    return (r << 16) | (g << 8) | b;
+}
 
 UiPalette g_pal = PAL_DARK;
 
@@ -92,6 +102,9 @@ static AppSettings        s_cfg;
 static volatile uint32_t  s_generation = 1;
 static uint8_t            s_boot_theme = 0;
 static uint8_t            s_boot_light_mode = 0;
+static uint32_t           s_boot_custom_up = 0x00E07A;
+static uint32_t           s_boot_custom_down = 0xFF4757;
+static uint32_t           s_boot_custom_accent = 0xF5B041;
 static SemaphoreHandle_t  s_mux = NULL;
 static Preferences        s_prefs;
 
@@ -109,6 +122,10 @@ static void set_defaults(AppSettings& c) {
     c.wl_density      = 0;                 // auto
     c.wl_style        = WL_STYLE_GRID;
     c.chart_flags     = CHART_FLAGS_ALL;
+    c.orientation     = DISPLAY_ROTATION;
+    c.custom_up       = 0x00E07A;
+    c.custom_down     = 0xFF4757;
+    c.custom_accent   = 0xF5B041;
 
     static const char* const stocks[] = {"AMD", "MELI", "META", "AMZN", "TEM", "NVO", "NOW"};
     app_config_make_entry("BTC", true, c.wl[0]);
@@ -152,7 +169,7 @@ static bool fail(char* err, size_t sz, const char* msg) {
 
 // Normalises 'c' in place; false (with reason) if it cannot be accepted.
 static bool validate(AppSettings& c, char* err, size_t sz) {
-    if (c.brightness < 10) c.brightness = 10;
+    if (c.brightness < BRIGHTNESS_MIN_PWM) c.brightness = BRIGHTNESS_MIN_PWM;
     if (c.rotation_sec < 5 || c.rotation_sec > 120) return fail(err, sz, "rotation_sec must be 5..120");
     if (c.chart_dwell_sec < 2 || c.chart_dwell_sec > 60) return fail(err, sz, "chart.dwell_sec must be 2..60");
     c.auto_rotate = c.auto_rotate ? 1 : 0;
@@ -168,6 +185,10 @@ static bool validate(AppSettings& c, char* err, size_t sz) {
         return fail(err, sz, "watchlist_layout.density must be 0, 1, 2, 4, 6 or 8");
     if (c.wl_style >= WL_STYLE_COUNT) return fail(err, sz, "unknown watchlist_layout.style");
     c.chart_flags &= CHART_FLAGS_ALL;
+    if (c.orientation != 90 && c.orientation != 270) return fail(err, sz, "orientation must be 90 or 270");
+    c.custom_up     &= 0xFFFFFFU;
+    c.custom_down   &= 0xFFFFFFU;
+    c.custom_accent &= 0xFFFFFFU;
     if (c.wl_count < 1 || c.wl_count > WL_MAX) return fail(err, sz, "watchlist must have 1..8 entries");
 
     for (int i = 0; i < c.wl_count; i++) {
@@ -214,14 +235,26 @@ void app_config_init() {
     s_cfg.light_mode = UI_LIGHT_MODE;
 #endif
 
-    s_boot_theme      = s_cfg.theme;
-    s_boot_light_mode = s_cfg.light_mode ? 1 : 0;
+    s_boot_theme         = s_cfg.theme;
+    s_boot_light_mode    = s_cfg.light_mode ? 1 : 0;
+    s_boot_custom_up     = s_cfg.custom_up;
+    s_boot_custom_down   = s_cfg.custom_down;
+    s_boot_custom_accent = s_cfg.custom_accent;
 
-    g_pal         = s_boot_light_mode ? PAL_LIGHT : PAL_DARK;
-    g_pal.up      = THEME_UP[s_boot_light_mode][s_boot_theme];
-    g_pal.down    = THEME_DOWN[s_boot_light_mode][s_boot_theme];
-    g_pal.up_bg   = THEME_UP_BG[s_boot_light_mode][s_boot_theme];
-    g_pal.down_bg = THEME_DOWN_BG[s_boot_light_mode][s_boot_theme];
+    g_pal = s_boot_light_mode ? PAL_LIGHT : PAL_DARK;
+    if (s_boot_theme == THEME_CUSTOM) {
+        const int pill_mix = s_boot_light_mode ? 38 : 44;
+        g_pal.up      = s_boot_custom_up;
+        g_pal.down    = s_boot_custom_down;
+        g_pal.ema     = s_boot_custom_accent;
+        g_pal.up_bg   = mix_rgb(s_boot_custom_up, g_pal.bg, pill_mix);
+        g_pal.down_bg = mix_rgb(s_boot_custom_down, g_pal.bg, pill_mix);
+    } else {
+        g_pal.up      = THEME_UP[s_boot_light_mode][s_boot_theme];
+        g_pal.down    = THEME_DOWN[s_boot_light_mode][s_boot_theme];
+        g_pal.up_bg   = THEME_UP_BG[s_boot_light_mode][s_boot_theme];
+        g_pal.down_bg = THEME_DOWN_BG[s_boot_light_mode][s_boot_theme];
+    }
 }
 
 void app_config_get(AppSettings& out) {
@@ -254,6 +287,17 @@ uint8_t app_config_get_rotation_sec() { return s_cfg.rotation_sec; }
 bool    app_config_get_auto_rotate()  { return s_cfg.auto_rotate != 0; }
 uint8_t app_config_boot_theme()       { return s_boot_theme; }
 bool    app_config_boot_light_mode()  { return s_boot_light_mode != 0; }
+
+bool app_config_needs_reboot(const AppSettings& c) {
+    if (c.theme != s_boot_theme) return true;
+    if ((c.light_mode != 0) != (s_boot_light_mode != 0)) return true;
+    if (c.theme == THEME_CUSTOM) {
+        if (c.custom_up != s_boot_custom_up ||
+            c.custom_down != s_boot_custom_down ||
+            c.custom_accent != s_boot_custom_accent) return true;
+    }
+    return false;
+}
 
 bool app_config_is_screen_active(ScreenIndex idx) {
     if (idx >= SCR_COUNT) return false;

@@ -31,15 +31,55 @@ void fetch_candles_init() {
 void fetch_candles_configure(const AppSettings& cfg) {
     if (!s_mux) return;
     xSemaphoreTake(s_mux, portMAX_DELAY);
-    memset(s_cache, 0, sizeof(s_cache));
-    s_wl_count = cfg.wl_count;
-    memcpy(s_wl, cfg.wl, sizeof(s_wl));
-    strncpy(s_interval, cfg.interval, sizeof(s_interval) - 1);
-    s_interval[sizeof(s_interval) - 1] = '\0';
-    for (int i = 0; i < WL_MAX; i++) {
-        strncpy(s_cache[i].symbol, s_wl[i].symbol, sizeof(s_cache[i].symbol) - 1);
-        s_due[i] = millis();   // everything due right away
+
+    const unsigned long now = millis();
+    const bool same_interval = (s_wl_count > 0 && strcmp(s_interval, cfg.interval) == 0);
+    CandleSeries* prev_cache = same_interval ? (CandleSeries*)ps_malloc(sizeof(s_cache)) : NULL;
+
+    if (prev_cache) {
+        WlEntry       prev_wl[WL_MAX];
+        unsigned long prev_due[WL_MAX];
+        const int     prev_cnt = s_wl_count;
+        memcpy(prev_cache, s_cache, sizeof(s_cache));
+        memcpy(prev_wl, s_wl, sizeof(s_wl));
+        memcpy(prev_due, s_due, sizeof(s_due));
+
+        memset(s_cache, 0, sizeof(s_cache));
+        s_wl_count = cfg.wl_count;
+        memcpy(s_wl, cfg.wl, sizeof(s_wl));
+
+        for (int i = 0; i < WL_MAX; i++) {
+            s_due[i] = now;
+            if (i >= cfg.wl_count) continue;
+            int old_i = -1;
+            for (int j = 0; j < prev_cnt; j++) {
+                if (prev_wl[j].kind == cfg.wl[i].kind &&
+                    strcmp(prev_wl[j].symbol, cfg.wl[i].symbol) == 0) {
+                    old_i = j;
+                    break;
+                }
+            }
+            if (old_i >= 0 && prev_cache[old_i].valid) {
+                s_cache[i] = prev_cache[old_i];
+                s_due[i]   = prev_due[old_i];
+            } else {
+                strncpy(s_cache[i].symbol, s_wl[i].symbol, sizeof(s_cache[i].symbol) - 1);
+                s_due[i] = now;
+            }
+        }
+        free(prev_cache);
+    } else {
+        memset(s_cache, 0, sizeof(s_cache));
+        s_wl_count = cfg.wl_count;
+        memcpy(s_wl, cfg.wl, sizeof(s_wl));
+        strncpy(s_interval, cfg.interval, sizeof(s_interval) - 1);
+        s_interval[sizeof(s_interval) - 1] = '\0';
+        for (int i = 0; i < WL_MAX; i++) {
+            strncpy(s_cache[i].symbol, s_wl[i].symbol, sizeof(s_cache[i].symbol) - 1);
+            s_due[i] = now;   // everything due right away
+        }
     }
+
     xSemaphoreGive(s_mux);
 }
 
