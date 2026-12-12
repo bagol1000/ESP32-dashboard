@@ -83,4 +83,14 @@ Stan na koniec sesji (gałąź `ui-redesign`, firmware `6.1`, `FIRMWARE_NVS_VER 
   - **Komunikat na ekran, Pomodoro i Alert:** nowy `ui_overlay.h/.cpp` na `lv_layer_top()` + akcje `message`/`pomodoro`/`alert`/`clear_overlay` w `POST /api/v1/control` i podpięcie w `finboardStore.tsx`.
   - **Usunięto `fade`:** w firmware i aplikacji zostały tylko przejścia `slide` i `none`.
   - **Przyrostowe odświeżanie Watchlisty:** dodanie/usunięcie/zmiana kolejności spółki przy tym samym interwale zachowuje cache notowań, świec i pulę NASDAQ/Heatmapy — pobiera tylko nowo dodany symbol.
-  - **Uwaga dot. kompilacji:** `app/tiny-hardware-preview/node_modules/` wewnątrz folderu szkicu spowalnia skanowanie `arduino-cli` / Arduino IDE — warto przenieść folder `app/` obok `07_LVGL_V8_Test/` po zatrzymaniu `npm run dev`.
+  - **Uwaga dot. kompilacji:** `app/tiny-hardware-preview/node_modules/` wewnątrz folderu szkicu spowalniał skanowanie `arduino-cli` / Arduino IDE — przeniesiono folder aplikacji piętro wyżej do `..\app\tiny-hardware-preview\` (obok `07_LVGL_V8_Test\`).
+- **Końcowe poprawki po testach na sprzęcie (aplikacja `..\app\tiny-hardware-preview\`):**
+  - `OrientationCard.tsx`: zamieniono kierunek schematu USB-C (`90°` = prawa, `270°` = lewa), zgodnie z fizyczną płytką.
+  - `finboardStore.tsx`: dodano trwałe zapisywanie ustawień aplikacji w `localStorage` (`finboard.state.v1`) oraz automatyczne ponowne łączenie z płytką po odświeżeniu strony w trybie Live.
+  - `TopBar.tsx` + `styles.css` + `AppShell.tsx`: usunięto tekst `-XX dBm` z górnego paska (zostały same kreski WiFi) i dodano przycisk przełączający samą aplikację między trybem ciemnym i jasnym (niezależnie od trybu LCD płytki, zapisywany w `localStorage`).
+  - `docs/CONSUMER_PRODUCT_TODO.md`: zapisano kompletny audyt i listę uproszczeń/zadań pod wersję komercyjną produktu.
+- **Stan na koniec sesji (2026-12-12, 02:45):**
+  - **Firmware ESP32 (`07_LVGL_V8_Test`, gałąź `ui-redesign`):** `v6.3`, `FIRMWARE_NVS_VER = 17`, przetestowany na sprzęcie, kompilacja `arduino-cli` OK (`1 463 611 B` Flash / 46%, `82 884 B` RAM / 25%), testy hosta Node `15/15` + `10/10` PASS.
+  - **Aplikacja towarzysząca (`..\app\tiny-hardware-preview`, gałąź `main`, commit `8d74acd`):** przetestowana na żywo z płytką v6.3, `tsc --noEmit` 0 błędów, `vitest run` `61/61` PASS.
+  - **Uruchamianie na kolejnej sesji:** `npm --prefix ..\app\tiny-hardware-preview run dev -- --host` (z folderu `07_LVGL_V8_Test`).
+  - **Dalsze kroki do wyboru:** kolejne ekrany/funkcje w firmware (np. *Tryb nocny / Ambient Clock*, *Global Pulse*, *Market News*, *Boot Splash*) albo fundamenty pod produkt komercyjny z `docs/CONSUMER_PRODUCT_TODO.md` (provisioning WiFi SoftAP/BLE, partycja OTA, własne proxy danych).
