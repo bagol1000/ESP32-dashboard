@@ -11,6 +11,7 @@ enum AssetKind : uint8_t { KIND_CRYPTO = 0, KIND_STOCK = 1 };
 
 enum UiTransition : uint8_t { TRANS_SLIDE = 0, TRANS_NONE = 1, TRANS_COUNT = 2 };
 enum WlTileStyle  : uint8_t { WL_STYLE_GRID = 0, WL_STYLE_CARDS = 1, WL_STYLE_COUNT = 2 };
+enum WlChartType  : uint8_t { WL_CHART_SPARKLINE = 0, WL_CHART_CANDLES = 1, WL_CHART_COUNT = 2 };
 
 #define BRIGHTNESS_MIN_PWM 51    // ~20% PWM (below this ST7701 backlight is barely visible)
 
@@ -27,6 +28,7 @@ extern const char* const APP_INTERVALS[APP_INTERVAL_COUNT];     // "1m" "5m" "15
 extern const char* const APP_THEMES[THEME_COUNT];               // "neon" "classic" "colorblind" "custom"
 extern const char* const APP_TRANSITIONS[TRANS_COUNT];          // "slide" "none"
 extern const char* const APP_WL_STYLES[WL_STYLE_COUNT];         // "grid" "cards"
+extern const char* const APP_WL_CHART_TYPES[WL_CHART_COUNT];    // "sparkline" "candles"
 extern const char* const APP_SCREEN_NAMES[SCR_COUNT];           // "watchlist" "macro" ...
 
 struct WlEntry {
@@ -47,6 +49,7 @@ struct AppSettings {
     char     interval[4];       // candle interval, one of APP_INTERVALS
     uint8_t  wl_density;        // 0 = auto, or 1 / 2 / 4 / 6 / 8
     uint8_t  wl_style;          // WlTileStyle (grid / cards)
+    uint8_t  wl_chart_type;     // WlChartType (sparkline / candles)
     uint8_t  chart_flags;       // CHART_FLAG_* bitmask (ema9, ema20, rsi14, volume)
     uint16_t orientation;       // 90 or 270 degrees (live software rotation)
     uint32_t custom_up;         // 0xRRGGBB when theme == THEME_CUSTOM
@@ -67,6 +70,12 @@ bool     app_config_set(const AppSettings& in, char* err, size_t err_sz);
 // Builds one watchlist entry from user input; false if the symbol is not acceptable.
 bool     app_config_make_entry(const char* symbol, bool crypto, WlEntry& out);
 int      app_config_interval_index(const char* interval);   // -1 if unknown
+
+// True when a non-crypto entry should fetch quotes via Yahoo Finance instead of Finnhub
+// (indices, futures, commodities, GPW / EU tickers, raw ^... or ...=F/...=X symbols).
+bool     app_config_uses_yahoo_quote(const WlEntry& e);
+// Resolves friendly aliases (US100 -> NQ=F, GOLD -> GC=F, NDX -> %5ENDX, ...) and URL-encodes '^'.
+void     app_config_yahoo_url_symbol(const char* display_sym, char* out, size_t out_sz);
 
 // Convenience getters (single-byte reads)
 uint8_t  app_config_get_brightness();

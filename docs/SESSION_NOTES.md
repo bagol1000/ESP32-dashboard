@@ -94,3 +94,31 @@ Stan na koniec sesji (gałąź `ui-redesign`, firmware `6.1`, `FIRMWARE_NVS_VER 
   - **Aplikacja towarzysząca (`..\app\tiny-hardware-preview`, gałąź `main`, commit `8d74acd`):** przetestowana na żywo z płytką v6.3, `tsc --noEmit` 0 błędów, `vitest run` `61/61` PASS.
   - **Uruchamianie na kolejnej sesji:** `npm --prefix ..\app\tiny-hardware-preview run dev -- --host` (z folderu `07_LVGL_V8_Test`).
   - **Dalsze kroki do wyboru:** kolejne ekrany/funkcje w firmware (np. *Tryb nocny / Ambient Clock*, *Global Pulse*, *Market News*, *Boot Splash*) albo fundamenty pod produkt komercyjny z `docs/CONSUMER_PRODUCT_TODO.md` (provisioning WiFi SoftAP/BLE, partycja OTA, własne proxy danych).
+
+---
+
+## 5. Sesja 2026-12-20 — Firmware v6.5 + Companion App (Mini-świece Watchlist, Indeksy/Futures/Surowce, Kalendarz, PSRAM Fix)
+
+- **Czcionki (`tools/gen_fonts.py`, `ui_theme.h`, `font_*.c`):**
+  - Zregenerowano czcionki cen (`font_reg_22`, `font_reg_28`, `font_light_44`, `font_light_64`) w kroju **Montserrat Medium** (zamiast Regular/Light) dla pełniejszych, wyraźniejszych cyfr na ST7701.
+  - Dodano pełnoalfabetową czcionkę `font_med_26.c` (`26 px` Medium) dla wyrazistych nagłówków.
+- **Mini-wykresy świecowe na kafelkach Watchlist (firmware + companion app):**
+  - Nowe ustawienie `wl_chart_type` (`WL_CHART_SPARKLINE` / `WL_CHART_CANDLES`, API `watchlist_layout.chart_type`: `"sparkline"` / `"candles"`) w `app_config.*`, `api_server.*`, `screen_watchlist.cpp`, `07_LVGL_V8_Test.ino`.
+  - `widget_sparkline.cpp`: tryb mini-świec OHLC rysowany bezpośrednio w buforze PSRAM `lv_canvas` (nieparzyste korpusy `3..9 px`, min. `2 px` wysokości dla doji, odstęp min. `2 px`, przerywana linia odniesienia `2 px`, siatka na wysokich kafelkach) + test geometrii w `tests/host/math.test.mjs`.
+  - Aplikacja (`..\app\tiny-hardware-preview`): przełącznik *Typ wykresu na kafelkach* (`Linia` / `Świece`) w `WatchlistTab.tsx` + podgląd SVG `MiniCandles` w `HardwarePreview.tsx`.
+- **Przeprojektowany pusty stan ekranu Kalendarza Ekonomicznego (`screen_calendar.cpp`):**
+  - Ukrywanie pustych nagłówków tabeli, tło z siatką `2 px`, przyciemnioną sylwetką 22 świec giełdowych i linią trendu, centralna karta statusu z paskiem akcentu, mini-emblematem 3 świec, tytułem `26 px` (`font_med_26`) i stopką z aktualnym stanem sesji US z `market_hours.cpp`.
+- **Indeksy (kasowe i futures) oraz surowce + domyślna Watchlista (`v6.5`, `FIRMWARE_NVS_VER = 20`):**
+  - Nowe rynki `MKT_FUTURES` (CME Globex 24/5: nd 18:00 ET → pt 17:00 ET, przerwa 17:00–18:00 ET) i `MKT_EU` (XETRA 09:00–17:30 CET/CEST) w `market_hours.*` + lustrzane testy w `tests/host/market.test.mjs`.
+  - Aliasy Yahoo (`US100`→`NQ=F`, `US500`→`ES=F`, `US30`→`YM=F`, `US2000`→`RTY=F`, `NDX`→`^NDX`, `SPX`→`^GSPC`, `DJI`→`^DJI`, `RUT`→`^RUT`, `DAX`→`^GDAXI`, `WIG20`→`WIG20.WA`, `VIX`→`^VIX`, `GOLD`→`GC=F`, `SILVER`→`SI=F`, `OIL`/`WTI`→`CL=F`, `BRENT`→`BZ=F`, `NATGAS`→`NG=F`, `COPPER`→`HG=F`, `PLATINUM`→`PL=F`) oraz bezpośrednie wsparcie surowych symboli Yahoo (`^...`, `...=F`, `...=X`) z kodowaniem `^` → `%5E` i routingiem omijającym Finnhub/Movers.
+  - Nowa domyślna Watchlista w `app_config.cpp`: `BTC, NVDA, GOOG, META, AMZN, TEM, US100, CDR.WA`.
+  - Aplikacja: rozszerzony `tickerCatalog.ts`, filtry *Indeksy* i *Surowce* w `AddTickerSheet.tsx`, walidacja `^`/`=` w `finboardApi.ts`.
+- **NASDAQ-100 (`^NDX`) w Market Breadth (`screen_heatmap.*`, `screen_movers.*`, `task_manager.cpp`):**
+  - `task_data` pobiera benchmark `^NDX` przez Yahoo (`MSG_INDEX`) przy starcie i co 60 s; zastąpiono `AVG %` w Heatmapie pigułką `NASDAQ +X.XX%` oraz dodano wynik `NASDAQ +X.XX%` do paska Breadth w Movers.
+- **Naprawa rotacji `CANDLES` + kluczowa poprawka PSRAM dla ładowania świec Yahoo (`fetch_candles.cpp`):**
+  - Zdiagnozowano na żywej płytce (`/api/v1/info` + `/api/v1/status`): podczas aktywnego połączenia TLS zostawało ~33–39 KB wewnętrznego SRAM, przez co `JsonDocument` (domyślnie alokujący w wewnętrznym SRAM) sypał `NoMemory` na odpowiedziach Yahoo 8–14 KB.
+  - Przeniesiono bufor HTTP (64 KB) oraz alokator `JsonDocument` (`PsramAllocator`) do PSRAM i zamykanie TLS (`http.end(); cli.stop()`) przed parsowaniem + odstęp `250 ms` dla Yahoo.
+  - Przepisano maszynę stanów ekranu `CANDLES` w `07_LVGL_V8_Test.ino` tak, by każdy załadowany walor miał pełne `chart_dwell_sec` (z poprawnym paskiem postępu, pauzą, standby i przypięciem).
+- **Stan na koniec sesji (2026-12-20, 02:10):**
+  - **Firmware ESP32 (`07_LVGL_V8_Test`, gałąź `ui-redesign`):** `v6.5`, `FIRMWARE_NVS_VER = 20`, przetestowany na fizycznej płytce (wszystkie 8 wykresów ładują się poprawnie), kompilacja `arduino-cli` OK (`1 485 703 B` Flash / 47%, `83 012 B` RAM / 25%), testy hosta `16/16` + `12/12` PASS.
+  - **Aplikacja towarzysząca (`..\app\tiny-hardware-preview`, gałąź `main`):** `tsc --noEmit` 0 błędów, `vitest run` `63/63` PASS.

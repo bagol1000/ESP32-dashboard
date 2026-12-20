@@ -16,15 +16,15 @@ an economic calendar and NASDAQ movers — all fetched live over WiFi.
 
 | # | Screen | Content | Data source |
 |---|---|---|---|
-| 1 | **Watchlist** | Configurable density (`auto` / `1`..`8`, incl. `1×1` hero) & style (`grid` / `cards` with accent bar): market dot, tinted `%` pill, tabular price, gradient sparkline + baseline | Binance (crypto), Finnhub (US stocks), Yahoo (`.WA` GPW) |
+| 1 | **Watchlist** | Configurable density (`auto` / `1`..`8`, incl. `1×1` hero), style (`grid` / `cards` with accent bar) & mini-chart type (`sparkline` / `candles`): market dot, tinted `%` pill, tabular Medium price | Binance (crypto), Finnhub (US stocks), Yahoo (`.WA` GPW) |
 | 2 | **Macro** | VIX with daily change & 3-zone bar, Fear & Greed half-gauge with active-zone highlight & 7D history | Yahoo Finance, alternative.me |
 | 3 | **Economic Calendar** | Today (or upcoming week fallback): highlighted next event with live countdown, impact, forecast, previous | ForexFactory weekly feed |
-| 4 | **NASDAQ Movers** | Market breadth bar + Top 3 gainers / losers with tinted `%` pills and animated bars | Finnhub (43-stock pool + US watchlist stocks) |
-| 5 | **NASDAQ Heatmap** | Finviz-style 7×4 color-coded tile grid (top 28 movers) + breadth summary & avg move pill (zero extra HTTP requests) | Reuses Finnhub NASDAQ pool cache |
+| 4 | **NASDAQ Movers** | Market breadth bar with live NASDAQ-100 (`^NDX`) % move + Top 3 gainers / losers with tinted `%` pills and animated bars | Finnhub (43-stock pool + US watchlist) + Yahoo (`^NDX`) |
+| 5 | **NASDAQ Heatmap** | Finviz-style 7×4 color-coded tile grid (top 28 movers) + breadth summary & live NASDAQ-100 (`^NDX`) % pill | Reuses Finnhub NASDAQ pool cache + Yahoo (`^NDX`) |
 | 6 | **Candles** | Candles + toggleable volume + EMA(9) + EMA(20) + RSI(14) pill + timeframe span + nice ticks + H/L callouts, Range Bar & OHLC panel, ticker cycle bar | Binance klines (crypto), Yahoo chart (stocks) |
 
 Screens slide every 15 s (shown by a 2 px header progress bar and capsule page indicators; the candle screen
-stays until every ticker was shown). The calendar shows US events with medium or high impact ("2 stars or
+cycles through every loaded watchlist ticker for `chart.dwell_sec` each before advancing to the next screen). The calendar shows US events with medium or high impact ("2 stars or
 more") for the current local day, highlighting the next event with a live countdown; on quiet days without
 events today it automatically falls back to upcoming US events later in the week (`US · THIS WEEK`), and
 only skips after 6 s when nothing remains for the week.
@@ -93,7 +93,7 @@ on the local network: `http://finboard.local` (mDNS) or the IP printed on the se
   "theme": "neon", "light_mode": false, "transition": "slide", "orientation": 90,
   "custom_colors": {"up": "#00E07A", "down": "#FF4757", "accent": "#F5B041"},
   "screens": {"watchlist": true, "macro": true, "calendar": true, "movers": true, "heatmap": true, "chart": true},
-  "watchlist_layout": {"density": 0, "style": "grid"},
+  "watchlist_layout": {"density": 0, "style": "grid", "chart_type": "sparkline"},
   "chart": {"interval": "5m", "dwell_sec": 5, "ema9": true, "ema20": true, "rsi14": true, "volume": true},
   "watchlist": [
     {"symbol": "BTC", "type": "crypto"},
@@ -103,10 +103,12 @@ on the local network: `http://finboard.local` (mDNS) or the IP printed on the se
 }
 ```
 
-- `watchlist`: 1-8 entries. `crypto` = Binance base asset (quoted in USDT), `stock` = US ticker, or a
-  Yahoo symbol ending with `.WA` for the Warsaw exchange. A plain string (`"AMD"`) means a stock.
+- `watchlist`: 1-8 entries. `crypto` = Binance base asset (quoted in USDT); `stock` = US ticker, `.WA` Warsaw stock,
+  friendly index/futures/commodity alias (`US100`, `US500`, `US30`, `US2000`, `NDX`, `SPX`, `DJI`, `DAX`, `WIG20`, `VIX`,
+  `GOLD`, `SILVER`, `OIL`, `BRENT`, `NATGAS`, `COPPER`, `PLATINUM`), or raw Yahoo symbol (`^NDX`, `^GSPC`, `NQ=F`, `GC=F`, …).
+  A plain string (`"NVDA"`) means a non-crypto symbol.
   Adding/removing/reordering symbols preserves cached quotes and candles for unchanged entries.
-- `watchlist_layout`: `density` = `0` (auto) or `1`/`2`/`4`/`6`/`8`; `style` = `"grid"` or `"cards"`.
+- `watchlist_layout`: `density` = `0` (auto) or `1`/`2`/`4`/`6`/`8`; `style` = `"grid"` or `"cards"`; `chart_type` = `"sparkline"` or `"candles"`.
 - `chart.interval`: `1m` `5m` `15m` `30m` `1h` `1d`; `ema9`, `ema20`, `rsi14`, `volume`: booleans.
 - `theme`: `neon` `classic` `colorblind` `custom` (with `custom_colors`: `up`, `down`, `accent` as `#RRGGBB`),
   `light_mode`: `false` (dark) / `true` (light) — the device restarts to apply a new theme, custom palette or mode.

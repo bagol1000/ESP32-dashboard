@@ -332,4 +332,47 @@ test('formatSpan formats minute, hour, and day spans cleanly', () => {
   assert.equal(formatSpan(64 * 86400), '64D');   // 64d span
 });
 
+// ---- widget_sparkline.cpp: mini candles mode layout ----
+function miniCandleLayout(w, n) {
+  const xLeft = 2;
+  const xRight = w - 3;
+  const plotW = xRight - xLeft + 1;
+  let maxFit = Math.floor(plotW / 5);
+  if (maxFit < 2) maxFit = 2;
+  const m = n > maxFit ? maxFit : n;
+  const start = n - m;
+  const slot = Math.floor(plotW / m);
+  let bodyW = Math.floor((slot * 68) / 100);
+  if (bodyW < 3) bodyW = 3;
+  if (bodyW > 9) bodyW = 9;
+  if ((bodyW & 1) === 0) bodyW -= 1;
+  while (bodyW > slot - 2 && bodyW >= 5) bodyW -= 2;
+  const halfB = Math.floor(bodyW / 2);
+  const ox = xLeft + Math.floor((plotW - m * slot) / 2);
+  const candles = [];
+  for (let j = 0; j < m; j++) {
+    const cx = ox + j * slot + Math.floor(slot / 2);
+    candles.push({ idx: start + j, cx, x0: cx - halfB, x1: cx + halfB });
+  }
+  return { m, slot, bodyW, xLeft, xRight, candles };
+}
+
+test('mini candles layout: odd body, >=2px gap, no overlap across all watchlist tile widths', () => {
+  // 4x2 (181), 3x2 (245), 2x2/2x1 (374), 1x1 hero (772) + compact card widths
+  for (const w of [165, 181, 245, 374, 772]) {
+    for (const n of [2, 10, 32, 64]) {
+      const L = miniCandleLayout(w, n);
+      assert.ok(L.m >= 2 && L.m <= n);
+      assert.ok(L.bodyW >= 3 && L.bodyW <= 9 && (L.bodyW & 1) === 1, `odd body for w=${w}, n=${n}`);
+      assert.ok(L.slot - L.bodyW >= 2, `gap >= 2 for w=${w}, n=${n}`);
+      assert.equal(L.candles[L.candles.length - 1].idx, n - 1, 'shows most recent candle');
+      for (let i = 0; i < L.candles.length; i++) {
+        const c = L.candles[i];
+        assert.ok(c.x0 >= L.xLeft && c.x1 <= L.xRight, `inside plot for w=${w}, n=${n}`);
+        if (i > 0) assert.ok(c.x0 > L.candles[i - 1].x1 + 1, `no overlap for w=${w}, n=${n}`);
+      }
+    }
+  }
+});
+
 console.log(`${passed} tests passed`);

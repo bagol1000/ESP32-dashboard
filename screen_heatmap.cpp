@@ -25,7 +25,7 @@ static int       s_count = 0;
 
 static lv_obj_t* s_canvas_obj = NULL;
 static lv_obj_t* s_summary    = NULL;
-static UiPill    s_avg_pill   = {NULL, NULL};
+static UiPill    s_idx_pill   = {NULL, NULL};
 static lv_obj_t* s_legend     = NULL;
 
 // Returns a pre-mixed opaque RGB hex fill and contrasting text hex for a given % change.
@@ -156,12 +156,12 @@ lv_obj_t* screen_heatmap_create() {
     lv_obj_t* scr;
     lv_obj_t* cont = ui_screen_create(&scr);
 
-    // Top summary bar (y = 0..25): breadth counts + avg change pill + scale note
+    // Top summary bar (y = 0..25): breadth counts + NASDAQ-100 index move pill + scale note
     s_summary = ui_caps_label(cont, "LOADING NASDAQ POOL...", COL_LABEL);
     lv_obj_set_pos(s_summary, PAD_X, 5);
 
-    s_avg_pill = ui_pill_create(cont, "AVG --", COL_DIM, COL_SURFACE_HI, FONT_LABEL, 7, 1);
-    lv_obj_align(s_avg_pill.box, LV_ALIGN_TOP_MID, 20, 3);
+    s_idx_pill = ui_pill_create(cont, "NASDAQ --", COL_DIM, COL_SURFACE_HI, FONT_LABEL, 7, 1);
+    lv_obj_align(s_idx_pill.box, LV_ALIGN_TOP_MID, 20, 3);
 
     s_legend = ui_caps_label(cont, "TOP 28 BY MOVE", COL_DIM);
     lv_obj_align(s_legend, LV_ALIGN_TOP_RIGHT, -PAD_X, 5);
@@ -180,17 +180,25 @@ lv_obj_t* screen_heatmap_create() {
     return scr;
 }
 
+void screen_heatmap_set_index(const AssetData& idx) {
+    if (!s_idx_pill.box || !idx.valid || !isfinite(idx.change_pct)) return;
+    char cbuf[12], buf[28];
+    ui_fmt_change(cbuf, sizeof(cbuf), idx.change_pct);
+    snprintf(buf, sizeof(buf), "NASDAQ %s", cbuf);
+    const uint32_t fg = (idx.change_pct > 0.0f) ? COL_UP : (idx.change_pct < 0.0f) ? COL_DOWN : COL_LABEL;
+    ui_pill_set(s_idx_pill, buf, fg, ui_change_bg_color(idx.change_pct));
+    lv_obj_align(s_idx_pill.box, LV_ALIGN_TOP_MID, 20, 3);
+}
+
 void screen_heatmap_update(const AssetData* data, int count) {
     if (!s_canvas_obj || !data || count <= 0) return;
 
     int n = 0;
     int adv = 0, dec = 0, flat = 0;
-    float sum = 0.0f;
 
     for (int i = 0; i < count && n < ALL_STOCK_MAX; i++) {
         if (!data[i].valid || !isfinite(data[i].change_pct)) continue;
         s_items[n++] = data[i];
-        sum += data[i].change_pct;
         if (data[i].change_pct > 0.05f)       adv++;
         else if (data[i].change_pct < -0.05f) dec++;
         else                                  flat++;
@@ -219,16 +227,6 @@ void screen_heatmap_update(const AssetData* data, int count) {
     char buf[48];
     snprintf(buf, sizeof(buf), "%d UP  \xC2\xB7  %d DOWN  \xC2\xB7  %d TOTAL", adv, dec, n);
     ui_label_set_text_safe(s_summary, buf);
-
-    if (n > 0) {
-        const float avg = sum / (float)n;
-        char cbuf[12];
-        ui_fmt_change(cbuf, sizeof(cbuf), avg);
-        snprintf(buf, sizeof(buf), "AVG %s", cbuf);
-        const uint32_t fg = (avg > 0.0f) ? COL_UP : (avg < 0.0f) ? COL_DOWN : COL_LABEL;
-        ui_pill_set(s_avg_pill, buf, fg, ui_change_bg_color(avg));
-        lv_obj_align(s_avg_pill.box, LV_ALIGN_TOP_MID, 20, 3);
-    }
 
     snprintf(buf, sizeof(buf), "TOP %d BY MOVE", vis);
     ui_label_set_text_safe(s_legend, buf);

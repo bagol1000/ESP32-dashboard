@@ -35,6 +35,7 @@ static unsigned long s_wl_quote_ms[WL_MAX];        // millis() of the last quote
 static AssetData     s_nasdaq_cache[ALL_STOCK_MAX];
 static int           s_nasdaq_count = 0;
 static unsigned long s_stock_quote_ms = 0;         // millis() of the last Finnhub quote
+static AssetData     s_ndx_index;                  // ^NDX benchmark quote for heatmap & movers breadth
 
 static MacroData     s_macro;
 static CalendarEvent s_cal[MAX_CAL_EVENTS];
@@ -48,12 +49,13 @@ static bool          s_remote_paused = false;
 static int8_t        s_pinned_scr = -1;
 static bool          s_standby = false;
 
-// Candle screen state
+// Candle screen state: during each visit, shows every loaded watchlist ticker for
+// g_ui_cfg.chart_dwell_sec in sequence, then advances to the next screen.
 static bool          s_series_valid[WL_MAX] = {false};
 static CandleSeries  s_series_tmp;          // scratch copy (too big for the task stack)
 static int           s_chart_idx = -1;      // watchlist index currently on the candle screen
-static int           s_chart_shown = 0;     // tickers shown during the current visit
-static unsigned long s_chart_switch = 0;    // millis of the last ticker switch
+static int           s_chart_shown = 0;     // 1..n_valid tickers shown during the current visit
+static unsigned long s_chart_switch = 0;    // millis() when the current ticker appeared
 
 static int wl_index(const char* sym) {
     for (int i = 0; i < g_ui_cfg.wl_count; i++)
@@ -127,8 +129,9 @@ static bool ui_apply_config(bool first) {
         memcmp(old.wl, g_ui_cfg.wl, sizeof(old.wl)) != 0;
 
     const bool layout_changed = !first && (
-        old.wl_density != g_ui_cfg.wl_density ||
-        old.wl_style   != g_ui_cfg.wl_style);
+        old.wl_density    != g_ui_cfg.wl_density ||
+        old.wl_style      != g_ui_cfg.wl_style ||
+        old.wl_chart_type != g_ui_cfg.wl_chart_type);
 
     const bool chart_flags_changed = !first && (old.chart_flags != g_ui_cfg.chart_flags);
     const bool rot_changed         = !first && (old.orientation != g_ui_cfg.orientation);
@@ -145,6 +148,7 @@ static bool ui_apply_config(bool first) {
         memset(s_series_valid, 0, sizeof(s_series_valid));
         s_nasdaq_count = 0;
         s_chart_shown = 0;
+        s_chart_switch = 0;
         runtime_state_reset_watchlist(g_ui_cfg);
     } else if (wl_changed || interval_changed) {
         // Diff-preserving remap: keep cached quotes, sparklines & NASDAQ pool for unchanged tickers
@@ -186,7 +190,8 @@ static bool ui_apply_config(bool first) {
         memcpy(s_wl_cache, new_wl_cache, sizeof(s_wl_cache));
         memcpy(s_wl_quote_ms, new_wl_ms, sizeof(s_wl_quote_ms));
         memcpy(s_series_valid, new_series_valid, sizeof(s_series_valid));
-        s_chart_shown = 0;
+        s_chart_shown = (g_current_scr == SCR_CHART) ? 1 : 0;
+        s_chart_switch = millis();
         runtime_state_sync_watchlist(g_ui_cfg, interval_changed);
 
         screen_watchlist_apply_config();
@@ -303,7 +308,7 @@ static void ui_consumer_task(void* p) {
 
     // Pending flags persist across iterations so queue draining never stalls while
     // widget updates are briefly deferred during a screen transition animation.
-    bool got_stock = false, got_macro = false, got_cal = false;
+    bool got_stock = false, got_index = false, got_macro = false, got_cal = false;
     bool got_wl[WL_MAX] = {false};
     bool got_series[WL_MAX] = {false};
 
@@ -322,9 +327,10 @@ static void ui_consumer_task(void* p) {
                             got_stock = true;
                         }
                         const int i = wl_index(a.symbol);
-                        // a stock quote must not land on a crypto tile with the same ticker, and vice versa
-                        const bool kind_ok = i >= 0 &&
-                            ((msg.type == MSG_STOCK) == (g_ui_cfg.wl[i].kind == KIND_STOCK && g_ui_cfg.wl[i].market == MKT_US));
+                        // a Finnhub quote must not land on a crypto/Yahoo tile with the same ticker, and vice versa
+                        const bool uses_finnhub = (i >= 0 && g_ui_cfg.wl[i].kind == KIND_STOCK &&
+                                                   !app_config_uses_yahoo_quote(g_ui_cfg.wl[i]));
+                        const bool kind_ok = i >= 0 && ((msg.type == MSG_STOCK) == uses_finnhub);
                         if (kind_ok) {
                             s_wl_cache[i] = a;
                             s_wl_quote_ms[i] = millis();
@@ -332,6 +338,10 @@ static void ui_consumer_task(void* p) {
                         }
                         break;
                     }
+                    case MSG_INDEX:
+                        s_ndx_index = msg.payload.asset;
+                        got_index = true;
+                        break;
                     case MSG_MACRO:
                         s_macro = msg.payload.macro;
                         got_macro = true;
@@ -375,6 +385,7 @@ static void ui_consumer_task(void* p) {
             if (runtime_take_standby_cleared()) {
                 s_standby = false;
                 s_last_rotate = now;
+                s_chart_switch = now;
                 ctrl_handled = true;
             }
             ControlCmd cmd;
@@ -403,6 +414,7 @@ static void ui_consumer_task(void* p) {
                     case CTRL_RESUME:
                         s_remote_paused = false;
                         s_last_rotate = now;
+                        s_chart_switch = now;
                         break;
                     case CTRL_PIN:
                         s_pinned_scr = (cmd.screen >= 0 && cmd.screen < SCR_COUNT)
@@ -419,7 +431,7 @@ static void ui_consumer_task(void* p) {
                     case CTRL_STANDBY: {
                         s_standby = (cmd.flag < 0) ? !s_standby : (cmd.flag != 0);
                         runtime_apply_live_brightness(s_standby ? 0 : g_ui_cfg.brightness, false);
-                        if (!s_standby) s_last_rotate = now;
+                        if (!s_standby) { s_last_rotate = now; s_chart_switch = now; }
                         break;
                     }
                     default: break;
@@ -443,6 +455,7 @@ static void ui_consumer_task(void* p) {
                     case OVL_CMD_CLEAR:
                         ui_overlay_clear();
                         s_last_rotate = now;
+                        s_chart_switch = now;
                         break;
                     default: break;
                 }
@@ -462,6 +475,12 @@ static void ui_consumer_task(void* p) {
                 got_stock = false;
                 if (s_nasdaq_count >= 2) screen_movers_update(s_nasdaq_cache, s_nasdaq_count);
                 if (s_nasdaq_count >= 1) screen_heatmap_update(s_nasdaq_cache, s_nasdaq_count);
+            }
+
+            if (got_index) {
+                got_index = false;
+                screen_heatmap_set_index(s_ndx_index);
+                screen_movers_set_index(s_ndx_index);
             }
 
             for (int i = 0; i < g_ui_cfg.wl_count; i++) {
@@ -493,12 +512,20 @@ static void ui_consumer_task(void* p) {
             if (minute_tick) screen_watchlist_update_markets(time(NULL));
 
             // ---- screen enter & candle ticker cycling ----
+            // Each visit to SCR_CHART displays every valid watchlist ticker for chart_dwell_sec
+            // (e.g. 8 tickers x 5 s = 40 s), then transitions cleanly to the next screen.
             const bool scr_changed = g_current_scr != s_prev_scr;
             if (scr_changed) {
-                if (g_current_scr == SCR_CHART) {          // entered: start the dwell timer
-                    s_chart_shown = 1;
+                if (g_current_scr == SCR_CHART) {
+                    if (s_chart_idx < 0 || s_chart_idx >= g_ui_cfg.wl_count || !s_series_valid[s_chart_idx]) {
+                        int nx = next_valid_series(-1);
+                        if (nx >= 0) chart_show(nx);
+                    }
+                    s_chart_shown  = 1;
                     s_chart_switch = now;
-                } else if (s_prev_scr == SCR_CHART) {      // left: preload next ticker for the next visit
+                    s_last_rotate  = now;
+                } else if (s_prev_scr == SCR_CHART) {
+                    // Preload next ticker silently so the next visit starts on the following symbol
                     int nx = next_valid_series(s_chart_idx);
                     if (nx >= 0) chart_show(nx);
                 }
@@ -511,26 +538,29 @@ static void ui_consumer_task(void* p) {
                 else if (g_current_scr == SCR_MOVERS) screen_movers_on_enter();
             }
 
+            const bool rot_active = g_ui_cfg.auto_rotate && !s_remote_paused && s_pinned_scr < 0 &&
+                                    !s_standby && !ui_overlay_is_active();
+            // On Candles, ticker stepping also runs while SCR_CHART is pinned (stops only on pause/standby/overlay)
+            const bool chart_stepping = g_ui_cfg.auto_rotate && !s_remote_paused &&
+                                        !s_standby && !ui_overlay_is_active();
+
             const unsigned long dwell_ms = (unsigned long)g_ui_cfg.chart_dwell_sec * 1000UL;
-            const int n_valid = valid_series_count();
-            if (g_current_scr == SCR_CHART && n_valid > 1 && s_chart_shown < n_valid &&
-                now - s_chart_switch >= dwell_ms) {
-                int nx = next_valid_series(s_chart_idx);
-                if (nx >= 0) chart_show(nx);
-                s_chart_shown++;
+            const int           n_valid  = valid_series_count();
+
+            // Initialize timer if SCR_CHART was the boot screen
+            if (g_current_scr == SCR_CHART && s_chart_switch == 0) {
+                s_chart_shown  = 1;
                 s_chart_switch = now;
             }
 
             // Compute current screen dwell target (shared by progress bar and auto-rotation)
             unsigned long rot_ms = (unsigned long)g_ui_cfg.rotation_sec * 1000UL;
             if (g_current_scr == SCR_CALENDAR && s_cal_today == 0 && rot_ms > 6000UL) rot_ms = 6000UL;
-            if (g_current_scr == SCR_CHART && n_valid > 1) {
-                unsigned long need = (unsigned long)n_valid * dwell_ms;
-                if (need > rot_ms) rot_ms = need;
+            if (g_current_scr == SCR_CHART) {
+                if (n_valid == 0 && rot_ms > 6000UL) rot_ms = 6000UL;
+                else if (n_valid >= 2)               rot_ms = (unsigned long)n_valid * dwell_ms;
+                else if (n_valid == 1 && dwell_ms > rot_ms) rot_ms = dwell_ms;
             }
-
-            const bool rot_active = g_ui_cfg.auto_rotate && !s_remote_paused && s_pinned_scr < 0 &&
-                                    !s_standby && !ui_overlay_is_active();
 
             // ---- header: clock + status + progress bar (1x/s, and right away when the screen changes) ----
             if (now - s_last_clock >= 1000 || scr_changed || ctrl_handled) {
@@ -541,7 +571,16 @@ static void ui_consumer_task(void* p) {
                 }
                 update_status(now);
                 uint16_t rem_sec = 0;
-                if (rot_active && s_last_rotate > 0 && rot_ms > 0) {
+                if (g_current_scr == SCR_CHART && n_valid >= 2 && rot_active && rot_ms > 0) {
+                    unsigned long cur_el = now - s_chart_switch;
+                    if (cur_el > dwell_ms) cur_el = dwell_ms;
+                    unsigned long shown_done = (s_chart_shown > 0) ? (unsigned long)(s_chart_shown - 1) : 0UL;
+                    unsigned long el = shown_done * dwell_ms + cur_el;
+                    if (el > rot_ms) el = rot_ms;
+                    uint8_t pct = (uint8_t)(el * 100UL / rot_ms);
+                    rem_sec = (el >= rot_ms) ? 0 : (uint16_t)((rot_ms - el + 999UL) / 1000UL);
+                    ui_header_set_progress(pct);
+                } else if (rot_active && s_last_rotate > 0 && rot_ms > 0) {
                     unsigned long el = now - s_last_rotate;
                     uint8_t pct = (el >= rot_ms) ? 100 : (uint8_t)(el * 100UL / rot_ms);
                     rem_sec = (el >= rot_ms) ? 0 : (uint16_t)((rot_ms - el + 999UL) / 1000UL);
@@ -557,9 +596,36 @@ static void ui_consumer_task(void* p) {
                                      s_hdr_status_txt, s_wifi_on);
             }
 
-            // ---- auto rotation ----
+            // ---- auto rotation & candle ticker stepping ----
             if (s_last_rotate == 0) {
                 s_last_rotate = now;
+            } else if (g_current_scr == SCR_CHART && n_valid >= 2) {
+                if (chart_stepping && (now - s_chart_switch >= dwell_ms)) {
+                    if (s_chart_shown < n_valid) {
+                        int nx = next_valid_series(s_chart_idx);
+                        if (nx >= 0) chart_show(nx);
+                        s_chart_shown++;
+                        s_chart_switch = now;
+                    } else if (rot_active) {
+                        // All loaded watchlist tickers have had their full dwell_ms -> leave SCR_CHART
+                        s_last_rotate = now;
+                        const ScreenIndex before = g_current_scr;
+                        ui_navigate_next();
+                        if (before == SCR_CHART && g_current_scr == SCR_CHART) {
+                            // Only SCR_CHART is enabled: loop back to the next ticker
+                            int nx = next_valid_series(s_chart_idx);
+                            if (nx >= 0) chart_show(nx);
+                            s_chart_shown  = 1;
+                            s_chart_switch = now;
+                        }
+                    } else {
+                        // Pinned on SCR_CHART (not paused): loop through tickers continuously
+                        int nx = next_valid_series(s_chart_idx);
+                        if (nx >= 0) chart_show(nx);
+                        s_chart_shown  = 1;
+                        s_chart_switch = now;
+                    }
+                }
             } else if (rot_active && (now - s_last_rotate >= rot_ms)) {
                 s_last_rotate = now;
                 ui_navigate_next();
@@ -615,6 +681,7 @@ void setup() {
     fetch_calendar_init();
     fetch_candles_init();
     memset(&s_macro, 0, sizeof(s_macro));
+    memset(&s_ndx_index, 0, sizeof(s_ndx_index));
     s_macro.fg_yesterday = -1;
     s_macro.fg_week = -1;
     memset(s_cal, 0, sizeof(s_cal));

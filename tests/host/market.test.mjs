@@ -90,23 +90,41 @@ function plHoliday(today, y, m, d) {
   const e = easterDays(y);
   return today === e - 2 || today === e + 1 || today === e + 60;
 }
+function euHoliday(today, y, m, d) {
+  for (const [fm, fd] of [[1,1],[5,1],[12,24],[12,25],[12,26],[12,31]])
+    if (m === fm && d === fd) return true;
+  const e = easterDays(y);
+  return today === e - 2 || today === e + 1;
+}
 const CLOSED = 'CLOSED', PRE = 'PRE', OPEN = 'OPEN', AFTER = 'AFTER';
 function marketSession(m, utc) {
   if (m === 'CRYPTO') return OPEN;
   if (utc < 1700000000) return CLOSED;
-  const offH = m === 'US' ? (usDst(utc) ? -4 : -5) : (euDst(utc) ? 2 : 1);
+  const offH = (m === 'US' || m === 'FUTURES') ? (usDst(utc) ? -4 : -5) : (euDst(utc) ? 2 : 1);
   const local = utc + offH * 3600;
   const days = div(local, 86400);
   const minutes = div(local - days * 86400, 60);
   const wd = weekday(days);
-  if (wd === 0 || wd === 6) return CLOSED;
   const [y, mo, d] = civilFromDays(days);
+  if (m === 'FUTURES') {
+    if (wd === 6) return CLOSED;
+    if (wd === 0) return minutes >= 1080 ? OPEN : CLOSED;
+    if (usFixed(days, y, 1, 1, false) || usFixed(days, y, 12, 25, true)) return CLOSED;
+    if (wd === 5) return minutes < 1020 ? OPEN : CLOSED;
+    if (minutes >= 1020 && minutes < 1080) return CLOSED;
+    return OPEN;
+  }
+  if (wd === 0 || wd === 6) return CLOSED;
   if (m === 'US') {
     if (usHoliday(days, y, mo, d)) return CLOSED;
     if (minutes >= 240 && minutes < 570) return PRE;
     if (minutes >= 570 && minutes < 960) return OPEN;
     if (minutes >= 960 && minutes < 1200) return AFTER;
     return CLOSED;
+  }
+  if (m === 'EU') {
+    if (euHoliday(days, y, mo, d)) return CLOSED;
+    return minutes >= 540 && minutes < 1050 ? OPEN : CLOSED;
   }
   if (plHoliday(days, y, mo, d)) return CLOSED;
   return minutes >= 540 && minutes < 1025 ? OPEN : CLOSED;
@@ -247,6 +265,31 @@ test('crypto is always open; an unsynced clock means closed for stocks', () => {
   assert.equal(marketSession('CRYPTO', 0), OPEN);
   assert.equal(marketSession('US', 1000), CLOSED);
   assert.equal(marketSession('PL', 1000), CLOSED);
+  assert.equal(marketSession('FUTURES', 1000), CLOSED);
+  assert.equal(marketSession('EU', 1000), CLOSED);
+});
+
+test('CME futures sessions (Sun 18:00 ET -> Fri 17:00 ET, daily 17:00-18:00 ET break)', () => {
+  assert.equal(marketSession('FUTURES', ny(2026, 11, 21, 12, 0)), CLOSED); // Saturday
+  assert.equal(marketSession('FUTURES', ny(2026, 11, 22, 17, 59)), CLOSED); // Sunday before open
+  assert.equal(marketSession('FUTURES', ny(2026, 11, 22, 18, 0)), OPEN);    // Sunday open
+  assert.equal(marketSession('FUTURES', ny(2026, 11, 17, 2, 0)), OPEN);     // Tue overnight
+  assert.equal(marketSession('FUTURES', ny(2026, 11, 17, 16, 59)), OPEN);
+  assert.equal(marketSession('FUTURES', ny(2026, 11, 17, 17, 0)), CLOSED);  // daily break
+  assert.equal(marketSession('FUTURES', ny(2026, 11, 17, 17, 59)), CLOSED);
+  assert.equal(marketSession('FUTURES', ny(2026, 11, 17, 18, 0)), OPEN);
+  assert.equal(marketSession('FUTURES', ny(2026, 11, 20, 16, 59)), OPEN);   // Friday before close
+  assert.equal(marketSession('FUTURES', ny(2026, 11, 20, 17, 0)), CLOSED);  // Friday close
+  assert.equal(marketSession('FUTURES', ny(2026, 12, 25, 12, 0)), CLOSED);  // Christmas
+});
+
+test('EU / XETRA sessions (09:00-17:30 CET/CEST)', () => {
+  assert.equal(marketSession('EU', waw(2026, 11, 17, 8, 59)), CLOSED);
+  assert.equal(marketSession('EU', waw(2026, 11, 17, 9, 0)), OPEN);
+  assert.equal(marketSession('EU', waw(2026, 11, 17, 17, 29)), OPEN);
+  assert.equal(marketSession('EU', waw(2026, 11, 17, 17, 30)), CLOSED);
+  assert.equal(marketSession('EU', waw(2026, 11, 11, 12, 0)), OPEN);       // PL holiday, not EU
+  assert.equal(marketSession('EU', waw(2026, 5, 1, 12, 0)), CLOSED);       // Labour Day
 });
 
 console.log(`${passed} tests passed`);

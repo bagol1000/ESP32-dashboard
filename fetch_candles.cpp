@@ -6,8 +6,28 @@
 #include <time.h>
 #include <cmath>
 #include <cstring>
+#include "esp_heap_caps.h"
 #include "fetch_candles.h"
 #include "app_config.h"
+
+// Route ArduinoJson 7 allocations into PSRAM (~6 MB free) so large Yahoo/Binance candle
+// responses never contend with internal SRAM (~39 KB free during mbedTLS handshakes).
+struct PsramAllocator : ArduinoJson::Allocator {
+    void* allocate(size_t size) override {
+        void* p = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        return p ? p : malloc(size);
+    }
+    void deallocate(void* ptr) override { free(ptr); }
+    void* reallocate(void* ptr, size_t new_size) override {
+        void* p = heap_caps_realloc(ptr, new_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        return p ? p : realloc(ptr, new_size);
+    }
+};
+static PsramAllocator s_psram_alloc;
+
+static const size_t HTTP_BODY_CAP = 65536;   // 64 KB PSRAM scratch buffer for candle HTTP bodies
+static char*        s_http_buf    = NULL;
+static unsigned long s_last_yahoo_ms = 0;
 
 static CandleSeries      s_cache[WL_MAX];
 static unsigned long     s_due[WL_MAX];             // millis() when the series is due again
@@ -25,6 +45,7 @@ static uint32_t s_tmp_t[CANDLE_TMP_MAX];
 
 void fetch_candles_init() {
     if (!s_mux) s_mux = xSemaphoreCreateMutex();
+    if (!s_http_buf) s_http_buf = (char*)heap_caps_malloc(HTTP_BODY_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     memset(s_cache, 0, sizeof(s_cache));
 }
 
@@ -96,6 +117,14 @@ bool get_cached_candles(int idx, CandleSeries& out) {
     return out.valid;
 }
 
+bool fetch_candles_is_valid(int idx) {
+    if (idx < 0 || idx >= WL_MAX || !s_mux) return false;
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    const bool ok = s_cache[idx].valid;
+    xSemaphoreGive(s_mux);
+    return ok;
+}
+
 int candles_next_due(unsigned long now) {
     int best = -1;
     long best_late = -1;
@@ -135,18 +164,56 @@ static void commit_series(int idx, int n) {
 }
 
 static bool http_get(HTTPClient& http, WiFiClientSecure& cli, const char* url, bool yahoo) {
+    if (yahoo && s_last_yahoo_ms != 0) {
+        unsigned long el = millis() - s_last_yahoo_ms;
+        if (el < 250) vTaskDelay(pdMS_TO_TICKS(250 - el));
+    }
     cli.setInsecure();
     http.setTimeout(HTTP_TIMEOUT_MS);
-    http.useHTTP10(true);   // getStream() is the raw socket: avoid chunked encoding + keep-alive leftovers
+    http.useHTTP10(true);   // raw socket without chunked transfer encoding
     if (!http.begin(cli, url)) return false;
     if (yahoo) http.addHeader("User-Agent", "ESP32-Dashboard/1.0");
     int code = http.GET();
+    if (yahoo) s_last_yahoo_ms = millis();
     if (code != 200) {
         if (DBG) Serial.printf("[Candles] HTTP %d for %s\n", code, url);
         http.end();
+        cli.stop();
         return false;
     }
     return true;
+}
+
+// Reads the full HTTP body into PSRAM so mbedTLS (~41 KB internal SRAM) can be closed before JSON parsing.
+static size_t read_body_to_psram(HTTPClient& http, WiFiClientSecure& cli) {
+    if (!s_http_buf) return 0;
+    WiFiClient* st = http.getStreamPtr();
+    if (!st) return 0;
+
+    const int content_len = http.getSize();   // -1 when unknown (HTTP/1.0 without Content-Length)
+    size_t total = 0;
+    unsigned long last_rx = millis();
+
+    while (total + 1 < HTTP_BODY_CAP) {
+        if (content_len > 0 && (int)total >= content_len) break;
+        int avail = st->available();
+        if (avail > 0) {
+            size_t want = (size_t)avail;
+            if (want > HTTP_BODY_CAP - 1 - total) want = HTTP_BODY_CAP - 1 - total;
+            if (content_len > 0 && (size_t)content_len - total < want) want = (size_t)content_len - total;
+            int got = st->readBytes(s_http_buf + total, want);
+            if (got > 0) {
+                total += (size_t)got;
+                last_rx = millis();
+                continue;
+            }
+        }
+        if (!http.connected() && !cli.connected() && st->available() <= 0) break;
+        if (millis() - last_rx >= HTTP_TIMEOUT_MS) break;
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    s_http_buf[total] = '\0';
+    return total;
 }
 
 // Binance: [[openTime, "o", "h", "l", "c", "v", closeTime, ...], ...]
@@ -160,11 +227,16 @@ static FetchResult fetch_binance(int idx) {
     HTTPClient http;
     if (!http_get(http, cli, url, false)) return FETCH_API_ERR;
 
-    JsonDocument doc;   // ArduinoJson 7: grows on the heap (large blocks land in PSRAM)
-    DeserializationError err = deserializeJson(doc, http.getStream());
+    const size_t body_len = read_body_to_psram(http, cli);
     http.end();
+    cli.stop();
+    if (body_len < 4) return FETCH_NET_ERR;
+
+    JsonDocument doc(&s_psram_alloc);
+    DeserializationError err = deserializeJson(doc, s_http_buf, body_len);
     if (err) {
-        if (DBG) Serial.printf("[Candles] %s JSON err: %s\n", s_wl[idx].symbol, err.c_str());
+        if (DBG) Serial.printf("[Candles] %s JSON err: %s (len=%u)\n",
+                               s_wl[idx].symbol, err.c_str(), (unsigned)body_len);
         return FETCH_JSON_ERR;
     }
 
@@ -198,24 +270,35 @@ static const char* yahoo_range() {
 
 // Yahoo: chart.result[0].timestamp[] + indicators.quote[0].{open,high,low,close,volume}[]
 static FetchResult fetch_yahoo(int idx) {
+    char enc[24];
+    app_config_yahoo_url_symbol(s_wl[idx].symbol, enc, sizeof(enc));
+
     char url[192];
-    snprintf(url, sizeof(url), URL_YAHOO_CHART, s_wl[idx].symbol, yahoo_range(), s_interval);
+    snprintf(url, sizeof(url), URL_YAHOO_CHART, enc, yahoo_range(), s_interval);
 
     static WiFiClientSecure cli;
     HTTPClient http;
     if (!http_get(http, cli, url, true)) return FETCH_API_ERR;
 
-    JsonDocument filter;
+    const size_t body_len = read_body_to_psram(http, cli);
+    http.end();
+    cli.stop();
+    if (body_len < 16) {
+        if (DBG) Serial.printf("[Candles] %s empty body (%u B)\n", s_wl[idx].symbol, (unsigned)body_len);
+        return FETCH_NET_ERR;
+    }
+
+    JsonDocument filter(&s_psram_alloc);
     JsonObject r = filter["chart"]["result"].add<JsonObject>();
     r["timestamp"] = true;
     JsonObject q = r["indicators"]["quote"].add<JsonObject>();
     q["open"] = true; q["high"] = true; q["low"] = true; q["close"] = true; q["volume"] = true;
 
-    JsonDocument doc;
-    DeserializationError err = deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter));
-    http.end();
+    JsonDocument doc(&s_psram_alloc);
+    DeserializationError err = deserializeJson(doc, s_http_buf, body_len, DeserializationOption::Filter(filter));
     if (err) {
-        if (DBG) Serial.printf("[Candles] %s JSON err: %s\n", s_wl[idx].symbol, err.c_str());
+        if (DBG) Serial.printf("[Candles] %s JSON err: %s (len=%u)\n",
+                               s_wl[idx].symbol, err.c_str(), (unsigned)body_len);
         return FETCH_JSON_ERR;
     }
 

@@ -28,10 +28,13 @@ FONTS = [
     ("font_med_16", "Montserrat-Medium.ttf", 16, TEXT_CHARS),
     ("font_med_18", "Montserrat-Medium.ttf", 18, TEXT_CHARS),
     ("font_med_22", "Montserrat-Medium.ttf", 22, TEXT_CHARS),
-    ("font_reg_22", "Montserrat-Regular.ttf", 22, NUM_CHARS),
-    ("font_reg_28", "Montserrat-Regular.ttf", 28, NUM_CHARS),
-    ("font_light_44", "Montserrat-Light.ttf", 44, NUM_CHARS),
-    ("font_light_64", "Montserrat-Light.ttf", 64, NUM_CHARS),
+    ("font_med_26", "Montserrat-Medium.ttf", 26, TEXT_CHARS),
+    # Price / numeric display fonts: Medium gives fuller, crisper strokes on ST7701
+    # while keeping the original C symbol names stable across screens.
+    ("font_reg_22", "Montserrat-Medium.ttf", 22, NUM_CHARS),
+    ("font_reg_28", "Montserrat-Medium.ttf", 28, NUM_CHARS),
+    ("font_light_44", "Montserrat-Medium.ttf", 44, NUM_CHARS),
+    ("font_light_64", "Montserrat-Medium.ttf", 64, NUM_CHARS),
 ]
 
 
@@ -191,11 +194,21 @@ const lv_font_t {name} = {{
 
 
 def main():
-    if len(sys.argv) < 2:
+    args = sys.argv[1:]
+    only = None
+    if "--only" in args:
+        idx = args.index("--only")
+        if idx + 1 >= len(args):
+            sys.exit("--only requires a comma-separated list of font names")
+        only = set(args[idx + 1].split(","))
+        args = args[:idx] + args[idx + 2:]
+    if len(args) < 1:
         sys.exit(__doc__)
-    ttf_dir = sys.argv[1]
-    out_dir = sys.argv[2] if len(sys.argv) > 2 else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    ttf_dir = args[0]
+    out_dir = args[1] if len(args) > 1 else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     for name, ttf, size, chars in FONTS:
+        if only is not None and name not in only:
+            continue
         gen_font(name, os.path.join(ttf_dir, ttf), size, chars, out_dir)
 
 

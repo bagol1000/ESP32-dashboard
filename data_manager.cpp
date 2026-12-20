@@ -4,6 +4,7 @@
 #include <WiFiClientSecure.h>
 #include <ArduinoJson.h>
 #include "data_manager.h"
+#include "app_config.h"
 #include "secrets.h"
 
 void data_manager_init() {
@@ -37,6 +38,7 @@ FetchResult fetch_crypto(const char* api_sym, const char* disp_sym, AssetData& o
     auto err = deserializeJson(doc, http.getStream(),
                                DeserializationOption::Filter(filter));
     http.end();
+    cli.stop();
 
     if (err) {
         if (DBG) Serial.printf("[DataMgr] Crypto JSON err: %s\n", err.c_str());
@@ -80,6 +82,7 @@ FetchResult fetch_stock(const char* symbol, AssetData& out) {
     JsonDocument doc;
     auto err = deserializeJson(doc, http.getStream());
     http.end();
+    cli.stop();
 
     if (err) {
         if (DBG) Serial.printf("[DataMgr] Stock JSON err: %s\n", err.c_str());
@@ -114,8 +117,11 @@ FetchResult fetch_yahoo_quote(const char* symbol, AssetData& out) {
     http.setTimeout(HTTP_TIMEOUT_MS);
     http.useHTTP10(true);   // getStream() is the raw socket: no chunked encoding
 
+    char enc[24];
+    app_config_yahoo_url_symbol(symbol, enc, sizeof(enc));
+
     char url[192];
-    snprintf(url, sizeof(url), URL_YAHOO_CHART, symbol, "1d", "1d");
+    snprintf(url, sizeof(url), URL_YAHOO_CHART, enc, "1d", "1d");
 
     if (!http.begin(cli, url)) return FETCH_NET_ERR;
     http.addHeader("User-Agent", "ESP32-Dashboard/1.0");
@@ -134,6 +140,7 @@ FetchResult fetch_yahoo_quote(const char* symbol, AssetData& out) {
     JsonDocument doc;
     auto err = deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter));
     http.end();
+    cli.stop();
     if (err) {
         if (DBG) Serial.printf("[DataMgr] Yahoo quote JSON err: %s\n", err.c_str());
         return FETCH_JSON_ERR;

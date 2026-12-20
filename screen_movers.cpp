@@ -30,7 +30,8 @@ static lv_obj_t* s_br_up  = NULL;
 static lv_obj_t* s_br_dn  = NULL;
 
 static AssetData s_sorted[ALL_STOCK_MAX];
-static int s_sorted_count = 0;
+static int       s_sorted_count = 0;
+static AssetData s_ndx_idx      = {};
 
 static void sort_by_change_desc(AssetData* arr, int n) {
     for (int i = 0; i < n - 1; i++)
@@ -151,14 +152,38 @@ lv_obj_t* screen_movers_create() {
     return scr;
 }
 
+static void update_breadth_mid(int total) {
+    if (!s_br_mid) return;
+    char buf[44];
+    if (s_ndx_idx.valid && isfinite(s_ndx_idx.change_pct)) {
+        char cb[12];
+        ui_fmt_change(cb, sizeof(cb), s_ndx_idx.change_pct);
+        if (total > 0) snprintf(buf, sizeof(buf), "NASDAQ %s  \xC2\xB7  %d STOCKS", cb, total);
+        else           snprintf(buf, sizeof(buf), "NASDAQ %s", cb);
+        ui_set_change_color(s_br_mid, s_ndx_idx.change_pct);
+    } else if (total > 0) {
+        snprintf(buf, sizeof(buf), "BREADTH \xC2\xB7 %d STOCKS", total);
+        ui_set_color_safe(s_br_mid, COL_DIM);
+    } else {
+        snprintf(buf, sizeof(buf), "BREADTH");
+        ui_set_color_safe(s_br_mid, COL_DIM);
+    }
+    ui_label_set_text_safe(s_br_mid, buf);
+}
+
+void screen_movers_set_index(const AssetData& idx) {
+    if (!idx.valid || !isfinite(idx.change_pct)) return;
+    s_ndx_idx = idx;
+    update_breadth_mid(s_sorted_count);
+}
+
 static void update_breadth(int adv, int dec, int total) {
     if (!s_br_adv || !s_br_up || !s_br_dn || total <= 0) return;
 
     char buf[32];
     snprintf(buf, sizeof(buf), "ADVANCING %d", adv);
     ui_label_set_text_safe(s_br_adv, buf);
-    snprintf(buf, sizeof(buf), "BREADTH \xC2\xB7 %d STOCKS", total);
-    ui_label_set_text_safe(s_br_mid, buf);
+    update_breadth_mid(total);
     snprintf(buf, sizeof(buf), "%d DECLINING", dec);
     ui_label_set_text_safe(s_br_dec, buf);
 

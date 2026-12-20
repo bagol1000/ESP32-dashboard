@@ -11,11 +11,12 @@ extern "C" {
 extern const lv_font_t font_semi_14;   // caps labels, axis, time labels, status
 extern const lv_font_t font_med_16;    // header clock, table rows, change %
 extern const lv_font_t font_med_18;    // values, messages
-extern const lv_font_t font_med_22;    // movers symbols
-extern const lv_font_t font_reg_22;    // cents, movers %   (digits + $.,%+- only)
-extern const lv_font_t font_reg_28;    // watchlist prices  (digits + $.,%+- only)
-extern const lv_font_t font_light_44;  // chart price, F&G  (digits + $.,%+- only)
-extern const lv_font_t font_light_64;  // VIX               (digits + $.,%+- only)
+extern const lv_font_t font_med_22;    // movers symbols, headlines
+extern const lv_font_t font_med_26;    // prominent empty-state / status titles
+extern const lv_font_t font_reg_22;    // cents, movers %   (Medium, digits + $.,%+- only)
+extern const lv_font_t font_reg_28;    // watchlist prices  (Medium, digits + $.,%+- only)
+extern const lv_font_t font_light_44;  // chart price, F&G  (Medium, digits + $.,%+- only)
+extern const lv_font_t font_light_64;  // VIX, pomodoro     (Medium, digits + $.,%+- only)
 #ifdef __cplusplus
 }
 #endif

@@ -120,14 +120,41 @@ static bool pl_holiday(long today, int y, int m, int d) {
     return today == e - 2 || today == e + 1 || today == e + 60;   // Good Friday, Easter Monday, Corpus Christi
 }
 
+static bool eu_holiday(long today, int y, int m, int d) {
+    static const uint8_t fixed[][2] = {
+        {1, 1}, {5, 1}, {12, 24}, {12, 25}, {12, 26}, {12, 31}
+    };
+    for (unsigned i = 0; i < sizeof(fixed) / sizeof(fixed[0]); i++)
+        if (m == fixed[i][0] && d == fixed[i][1]) return true;
+    const long e = easter_days(y);
+    return today == e - 2 || today == e + 1;   // Good Friday, Easter Monday
+}
+
+static bool ends_with(const char* s, const char* suf) {
+    const size_t n = strlen(s), m = strlen(suf);
+    return n > m && strcmp(s + n - m, suf) == 0;
+}
+
 // ---- public API ----
 
 Market market_of_symbol(const char* symbol, bool is_crypto) {
     if (is_crypto) return MKT_CRYPTO;
-    if (symbol) {
-        const size_t n = strlen(symbol);
-        if (n > 3 && strcmp(symbol + n - 3, ".WA") == 0) return MKT_PL;
-    }
+    if (!symbol || !symbol[0]) return MKT_US;
+
+    // Friendly futures / commodity aliases
+    static const char* const futures_aliases[] = {
+        "US100", "US500", "US30", "US2000",
+        "GOLD", "SILVER", "OIL", "WTI", "BRENT", "NATGAS", "COPPER", "PLATINUM"
+    };
+    for (unsigned i = 0; i < sizeof(futures_aliases) / sizeof(futures_aliases[0]); i++)
+        if (strcmp(symbol, futures_aliases[i]) == 0) return MKT_FUTURES;
+
+    if (strcmp(symbol, "WIG20") == 0 || ends_with(symbol, ".WA")) return MKT_PL;
+    if (strcmp(symbol, "DAX") == 0 || strcmp(symbol, "^GDAXI") == 0 ||
+        strcmp(symbol, "^FCHI") == 0 || strcmp(symbol, "^STOXX50E") == 0 ||
+        ends_with(symbol, ".DE") || ends_with(symbol, ".PA") || ends_with(symbol, ".AS"))
+        return MKT_EU;
+    if (ends_with(symbol, "=F")) return MKT_FUTURES;
     return MKT_US;
 }
 
@@ -137,17 +164,28 @@ MarketSession market_session(Market m, time_t utc_t) {
     if (utc < 1700000000LL) return SES_CLOSED;   // clock not synced yet
 
     int off_h;
-    if (m == MKT_US) off_h = us_dst(utc) ? -4 : -5;
-    else             off_h = eu_dst(utc) ? 2 : 1;
+    if (m == MKT_US || m == MKT_FUTURES) off_h = us_dst(utc) ? -4 : -5;
+    else                                 off_h = eu_dst(utc) ? 2 : 1;
 
     const int64_t local = utc + (int64_t)off_h * 3600;
     const long days = (long)(local / 86400);
     const int minutes = (int)((local - (int64_t)days * 86400) / 60);
     const int wd = weekday(days);
-    if (wd == 0 || wd == 6) return SES_CLOSED;
 
     int y, mo, d;
     civil_from_days(days, &y, &mo, &d);
+
+    if (m == MKT_FUTURES) {
+        // CME / COMEX / NYMEX Globex: Sun 18:00 ET -> Fri 17:00 ET, daily break 17:00-18:00 ET
+        if (wd == 6) return SES_CLOSED;
+        if (wd == 0) return (minutes >= 1080) ? SES_OPEN : SES_CLOSED;
+        if (us_fixed(days, y, 1, 1, false) || us_fixed(days, y, 12, 25, true)) return SES_CLOSED;
+        if (wd == 5) return (minutes < 1020) ? SES_OPEN : SES_CLOSED;
+        if (minutes >= 1020 && minutes < 1080) return SES_CLOSED;
+        return SES_OPEN;
+    }
+
+    if (wd == 0 || wd == 6) return SES_CLOSED;
 
     if (m == MKT_US) {
         if (us_holiday(days, y, mo, d)) return SES_CLOSED;
@@ -156,14 +194,29 @@ MarketSession market_session(Market m, time_t utc_t) {
         if (minutes >= 960 && minutes < 1200) return SES_AFTER;
         return SES_CLOSED;
     }
+    if (m == MKT_EU) {
+        if (eu_holiday(days, y, mo, d)) return SES_CLOSED;
+        return (minutes >= 540 && minutes < 1050) ? SES_OPEN : SES_CLOSED;   // 09:00 - 17:30
+    }
     if (pl_holiday(days, y, mo, d)) return SES_CLOSED;
-    return (minutes >= 540 && minutes < 1025) ? SES_OPEN : SES_CLOSED;   // 09:00 - 17:05
+    return (minutes >= 540 && minutes < 1025) ? SES_OPEN : SES_CLOSED;       // 09:00 - 17:05
 }
 
 const char* market_name(Market m) {
-    return m == MKT_CRYPTO ? "CRYPTO" : m == MKT_PL ? "PL" : "US";
+    switch (m) {
+        case MKT_CRYPTO:  return "CRYPTO";
+        case MKT_PL:      return "PL";
+        case MKT_FUTURES: return "FUTURES";
+        case MKT_EU:      return "EU";
+        default:          return "US";
+    }
 }
 
 const char* market_currency(Market m) {
-    return m == MKT_CRYPTO ? "USDT" : m == MKT_PL ? "PLN" : "USD";
+    switch (m) {
+        case MKT_CRYPTO:  return "USDT";
+        case MKT_PL:      return "PLN";
+        case MKT_EU:      return "EUR";
+        default:          return "USD";
+    }
 }

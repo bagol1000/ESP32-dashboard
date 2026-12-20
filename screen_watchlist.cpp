@@ -205,6 +205,7 @@ void screen_watchlist_apply_config() {
         const lv_coord_t sh = h - spark_y - (hero ? 14 : (rows == 1) ? 12 : 10);
         lv_obj_set_pos(t.spark, pad, spark_y);
         sparkline_set_bg(t.spark, spark_bg);
+        sparkline_set_chart_type(t.spark, g_ui_cfg.wl_chart_type);
         sparkline_resize(t.spark, spark_w, sh > 10 ? sh : spark_h);
     }
 

@@ -98,8 +98,9 @@ static void config_to_json(const AppSettings& c, JsonDocument& doc) {
     chart["volume"]    = (c.chart_flags & CHART_FLAG_VOLUME) != 0;
 
     JsonObject wll = doc["watchlist_layout"].to<JsonObject>();
-    wll["density"] = c.wl_density;
-    wll["style"]   = APP_WL_STYLES[c.wl_style < WL_STYLE_COUNT ? c.wl_style : 0];
+    wll["density"]    = c.wl_density;
+    wll["style"]      = APP_WL_STYLES[c.wl_style < WL_STYLE_COUNT ? c.wl_style : 0];
+    wll["chart_type"] = APP_WL_CHART_TYPES[c.wl_chart_type < WL_CHART_COUNT ? c.wl_chart_type : 0];
 
     JsonArray wl = doc["watchlist"].to<JsonArray>();
     for (int i = 0; i < c.wl_count; i++) {
@@ -121,6 +122,8 @@ static void config_to_json(const AppSettings& c, JsonDocument& doc) {
     for (unsigned i = 0; i < sizeof(densities); i++) a.add(densities[i]);
     a = opt["watchlist_styles"].to<JsonArray>();
     for (int i = 0; i < WL_STYLE_COUNT; i++) a.add(APP_WL_STYLES[i]);
+    a = opt["watchlist_chart_types"].to<JsonArray>();
+    for (int i = 0; i < WL_CHART_COUNT; i++) a.add(APP_WL_CHART_TYPES[i]);
     a = opt["orientations"].to<JsonArray>();
     a.add(90);
     a.add(270);
@@ -225,6 +228,11 @@ static const char* json_to_config(JsonDocument& doc, AppSettings& c) {
             const int i = index_of(APP_WL_STYLES, WL_STYLE_COUNT, wll["style"] | "");
             if (i < 0) return "unknown watchlist_layout.style";
             c.wl_style = (uint8_t)i;
+        }
+        if (!wll["chart_type"].isNull()) {
+            const int i = index_of(APP_WL_CHART_TYPES, WL_CHART_COUNT, wll["chart_type"] | "");
+            if (i < 0) return "unknown watchlist_layout.chart_type";
+            c.wl_chart_type = (uint8_t)i;
         }
     }
     if (!doc["watchlist"].isNull()) {

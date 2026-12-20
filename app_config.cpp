@@ -8,8 +8,9 @@
 const char* const APP_INTERVALS[APP_INTERVAL_COUNT] = {"1m", "5m", "15m", "30m", "1h", "1d"};
 const char* const APP_THEMES[THEME_COUNT]           = {"neon", "classic", "colorblind", "custom"};
 const char* const APP_TRANSITIONS[TRANS_COUNT]      = {"slide", "none"};
-const char* const APP_WL_STYLES[WL_STYLE_COUNT]     = {"grid", "cards"};
-const char* const APP_SCREEN_NAMES[SCR_COUNT]       = {"watchlist", "macro", "calendar", "movers", "heatmap", "chart"};
+const char* const APP_WL_STYLES[WL_STYLE_COUNT]         = {"grid", "cards"};
+const char* const APP_WL_CHART_TYPES[WL_CHART_COUNT]    = {"sparkline", "candles"};
+const char* const APP_SCREEN_NAMES[SCR_COUNT]           = {"watchlist", "macro", "calendar", "movers", "heatmap", "chart"};
 
 // Base palettes (all fills pre-mixed opaque RGB, no alpha blending)
 static const UiPalette PAL_DARK = {
@@ -121,13 +122,14 @@ static void set_defaults(AppSettings& c) {
     strcpy(c.interval, "5m");
     c.wl_density      = 0;                 // auto
     c.wl_style        = WL_STYLE_GRID;
+    c.wl_chart_type   = WL_CHART_SPARKLINE;
     c.chart_flags     = CHART_FLAGS_ALL;
     c.orientation     = DISPLAY_ROTATION;
     c.custom_up       = 0x00E07A;
     c.custom_down     = 0xFF4757;
     c.custom_accent   = 0xF5B041;
 
-    static const char* const stocks[] = {"AMD", "MELI", "META", "AMZN", "TEM", "NVO", "NOW"};
+    static const char* const stocks[] = {"NVDA", "GOOG", "META", "AMZN", "TEM", "US100", "CDR.WA"};
     app_config_make_entry("BTC", true, c.wl[0]);
     c.wl_count = 1;
     for (unsigned i = 0; i < sizeof(stocks) / sizeof(stocks[0]) && c.wl_count < WL_MAX; i++)
@@ -139,6 +141,75 @@ int app_config_interval_index(const char* interval) {
     for (int i = 0; i < APP_INTERVAL_COUNT; i++)
         if (strcmp(interval, APP_INTERVALS[i]) == 0) return i;
     return -1;
+}
+
+struct YahooAlias {
+    const char* alias;
+    const char* yahoo;
+};
+
+static const YahooAlias YAHOO_ALIASES[] = {
+    // Futures indices (CME / CBOT)
+    {"US100",    "NQ=F"},
+    {"US500",    "ES=F"},
+    {"US30",     "YM=F"},
+    {"US2000",   "RTY=F"},
+    // Cash / spot indices
+    {"NDX",      "^NDX"},
+    {"SPX",      "^GSPC"},
+    {"DJI",      "^DJI"},
+    {"RUT",      "^RUT"},
+    {"VIX",      "^VIX"},
+    {"DAX",      "^GDAXI"},
+    {"WIG20",    "WIG20.WA"},
+    // Commodities (COMEX / NYMEX futures)
+    {"GOLD",     "GC=F"},
+    {"SILVER",   "SI=F"},
+    {"OIL",      "CL=F"},
+    {"WTI",      "CL=F"},
+    {"BRENT",    "BZ=F"},
+    {"NATGAS",   "NG=F"},
+    {"COPPER",   "HG=F"},
+    {"PLATINUM", "PL=F"},
+};
+
+static const char* lookup_yahoo_alias(const char* sym) {
+    if (!sym) return NULL;
+    for (unsigned i = 0; i < sizeof(YAHOO_ALIASES) / sizeof(YAHOO_ALIASES[0]); i++) {
+        if (strcmp(sym, YAHOO_ALIASES[i].alias) == 0) return YAHOO_ALIASES[i].yahoo;
+    }
+    return NULL;
+}
+
+bool app_config_uses_yahoo_quote(const WlEntry& e) {
+    if (e.kind == KIND_CRYPTO) return false;
+    if (e.market != MKT_US) return true;
+    if (lookup_yahoo_alias(e.symbol) != NULL) return true;
+    if (e.symbol[0] == '^') return true;
+    if (strchr(e.symbol, '=') != NULL) return true;
+    if (strchr(e.symbol, '.') != NULL) return true;
+    return false;
+}
+
+void app_config_yahoo_url_symbol(const char* display_sym, char* out, size_t out_sz) {
+    if (!out || out_sz == 0) return;
+    out[0] = '\0';
+    if (!display_sym) return;
+    const char* raw = lookup_yahoo_alias(display_sym);
+    if (!raw) raw = display_sym;
+
+    size_t pos = 0;
+    for (size_t i = 0; raw[i] && pos + 1 < out_sz; i++) {
+        if (raw[i] == '^') {
+            if (pos + 3 >= out_sz) break;
+            out[pos++] = '%';
+            out[pos++] = '5';
+            out[pos++] = 'E';
+        } else {
+            out[pos++] = raw[i];
+        }
+    }
+    out[pos] = '\0';
 }
 
 bool app_config_make_entry(const char* symbol, bool crypto, WlEntry& out) {
@@ -154,9 +225,14 @@ bool app_config_make_entry(const char* symbol, bool crypto, WlEntry& out) {
     for (size_t i = 0; i < n; i++) {
         const char ch = (char)toupper((unsigned char)symbol[i]);
         const bool alnum = (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9');
-        if (!alnum && (crypto || (ch != '.' && ch != '-'))) return false;
+        const bool ok_extra = !crypto && (
+            (i == 0 && ch == '^') ||
+            (i > 0 && (ch == '.' || ch == '-' || ch == '='))
+        );
+        if (!alnum && !ok_extra) return false;
         out.symbol[i] = ch;
     }
+    if (!crypto && out.symbol[0] == '^' && n < 2) return false;
     out.kind   = crypto ? KIND_CRYPTO : KIND_STOCK;
     out.market = (uint8_t)market_of_symbol(out.symbol, crypto);
     return true;
@@ -184,6 +260,7 @@ static bool validate(AppSettings& c, char* err, size_t sz) {
         c.wl_density != 4 && c.wl_density != 6 && c.wl_density != 8)
         return fail(err, sz, "watchlist_layout.density must be 0, 1, 2, 4, 6 or 8");
     if (c.wl_style >= WL_STYLE_COUNT) return fail(err, sz, "unknown watchlist_layout.style");
+    if (c.wl_chart_type >= WL_CHART_COUNT) return fail(err, sz, "unknown watchlist_layout.chart_type");
     c.chart_flags &= CHART_FLAGS_ALL;
     if (c.orientation != 90 && c.orientation != 270) return fail(err, sz, "orientation must be 90 or 270");
     c.custom_up     &= 0xFFFFFFU;

@@ -108,7 +108,7 @@ extern UiPalette g_pal;
 #define TASK_WIFI_STACK     4096
 
 // bumped on screen-layout or AppSettings changes - forces NVS reset
-#define FIRMWARE_NVS_VER    17
+#define FIRMWARE_NVS_VER    20
 
 #define DBG true
 
@@ -127,7 +127,8 @@ enum FetchResult { FETCH_OK = 0, FETCH_NET_ERR, FETCH_API_ERR, FETCH_JSON_ERR, F
 
 enum DataMsgType {
     MSG_STOCK = 0,  // Finnhub quote: movers pool + watchlist
-    MSG_CRYPTO,     // watchlist-only quote (crypto, non-US stocks)
+    MSG_CRYPTO,     // watchlist-only quote (crypto, Yahoo stocks/indices/futures)
+    MSG_INDEX,      // benchmark index quote (^NDX) for heatmap / movers breadth
     MSG_MACRO,
     MSG_CALENDAR,
     MSG_WIFI,

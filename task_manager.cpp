@@ -27,6 +27,7 @@ static unsigned long s_t_finnhub    = 0;   // last Finnhub request
 static bool          s_fill_watchlist = false;   // after boot / new settings: load dirty charts & tiles first
 static bool          s_wl_dirty[WL_MAX] = {false}; // slots that still need initial quote+candle fetch
 static bool          s_fill_movers    = true;    // on boot: fill remaining NASDAQ movers before periodic refreshes
+static bool          s_fill_index     = true;    // on boot: fetch NASDAQ-100 benchmark quote once right away
 
 static bool is_due(unsigned long now, unsigned long due) { return (long)(now - due) >= 0; }
 static bool config_changed() { return app_config_generation() != s_cfg_gen; }
@@ -84,7 +85,7 @@ static void load_config(bool first) {
 
 static int find_wl_us_stock(const char* sym) {
     for (int i = 0; i < s_cfg.wl_count; i++) {
-        if (s_cfg.wl[i].kind == KIND_STOCK && s_cfg.wl[i].market == MKT_US &&
+        if (s_cfg.wl[i].kind == KIND_STOCK && !app_config_uses_yahoo_quote(s_cfg.wl[i]) &&
             strcmp(s_cfg.wl[i].symbol, sym) == 0)
             return i;
     }
@@ -103,7 +104,7 @@ static bool run_due_candles() {
     int idx = candles_next_due(millis());
     if (idx < 0) return false;
     const bool ok = (fetch_candles(idx) == FETCH_OK);
-    if (idx < s_cfg.wl_count) runtime_report_candles(idx, s_cfg.wl[idx].symbol, ok);
+    if (idx < s_cfg.wl_count) runtime_report_candles(idx, s_cfg.wl[idx].symbol, ok || fetch_candles_is_valid(idx));
     if (ok) {
         DataMessage m;
         m.type = MSG_CANDLES;
@@ -129,13 +130,13 @@ static int build_burst(bool include_wl) {
     int n = 0;
     if (include_wl) {
         for (int i = 0; i < s_cfg.wl_count; i++)
-            if (s_cfg.wl[i].kind == KIND_STOCK && s_cfg.wl[i].market == MKT_US)
+            if (s_cfg.wl[i].kind == KIND_STOCK && !app_config_uses_yahoo_quote(s_cfg.wl[i]))
                 strcpy(s_burst[n++], s_cfg.wl[i].symbol);
     }
     for (int i = 0; i < NASDAQ_POOL_COUNT; i++) {
         bool dup = false;
         for (int j = 0; j < s_cfg.wl_count && !dup; j++)
-            dup = (s_cfg.wl[j].kind == KIND_STOCK && s_cfg.wl[j].market == MKT_US &&
+            dup = (s_cfg.wl[j].kind == KIND_STOCK && !app_config_uses_yahoo_quote(s_cfg.wl[j]) &&
                    strcmp(s_cfg.wl[j].symbol, NASDAQ_POOL[i]) == 0);
         if (!dup) strcpy(s_burst[n++], NASDAQ_POOL[i]);
     }
@@ -171,7 +172,7 @@ static void fill_watchlist() {
             const FetchResult fr = fetch_crypto(pair, e.symbol, d);
             runtime_report_quote(i, e.symbol, &d, fr, millis());
             if (fr == FETCH_OK) send_asset(MSG_CRYPTO, d);
-        } else if (e.market != MKT_US) {
+        } else if (app_config_uses_yahoo_quote(e)) {
             const FetchResult fr = fetch_yahoo_quote(e.symbol, d);
             runtime_report_quote(i, e.symbol, &d, fr, millis());
             if (fr == FETCH_OK) send_asset(MSG_CRYPTO, d);
@@ -241,7 +242,15 @@ static void task_data(void* p) {
             continue;
         }
 
-        // Phase 2: load Macro & Calendar right away (fast, ~2-3 s total) before the long Finnhub burst
+        // Phase 2: load NASDAQ-100 index, Macro & Calendar right away (~2-3 s total) before the Finnhub burst
+        if (s_fill_index) {
+            s_fill_index = false;
+            AssetData idx_d;
+            memset(&idx_d, 0, sizeof(idx_d));
+            if (fetch_yahoo_quote("^NDX", idx_d) == FETCH_OK) send_asset(MSG_INDEX, idx_d);
+            vTaskDelay(pdMS_TO_TICKS(150));
+        }
+
         if (is_due(millis(), s_due_macro)) {
             s_due_macro = millis() + FETCH_MACRO_MS;
             MacroData md;
@@ -298,7 +307,7 @@ static void task_data(void* p) {
                     char pair[WL_SYMBOL_LEN + 5];
                     snprintf(pair, sizeof(pair), "%sUSDT", e.symbol);
                     fr = fetch_crypto(pair, e.symbol, d);
-                } else if (e.market != MKT_US) {
+                } else if (app_config_uses_yahoo_quote(e)) {
                     fr = fetch_yahoo_quote(e.symbol, d);
                 } else {
                     continue;
@@ -306,6 +315,11 @@ static void task_data(void* p) {
                 runtime_report_quote(i, e.symbol, &d, fr, millis());
                 if (fr == FETCH_OK) send_asset(MSG_CRYPTO, d);
                 vTaskDelay(pdMS_TO_TICKS(100));
+            }
+            if (!config_changed()) {
+                AssetData idx_d;
+                memset(&idx_d, 0, sizeof(idx_d));
+                if (fetch_yahoo_quote("^NDX", idx_d) == FETCH_OK) send_asset(MSG_INDEX, idx_d);
             }
             if (candles_next_due(millis()) == 0) run_due_candles();
         }
