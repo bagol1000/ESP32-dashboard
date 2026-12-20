@@ -25,7 +25,7 @@ struct PsramAllocator : ArduinoJson::Allocator {
 };
 static PsramAllocator s_psram_alloc;
 
-static const size_t HTTP_BODY_CAP = 65536;   // 64 KB PSRAM scratch buffer for candle HTTP bodies
+static const size_t HTTP_BODY_CAP = 524288;  // 512 KB PSRAM scratch buffer (covers 5d 1m CME futures)
 static char*        s_http_buf    = NULL;
 static unsigned long s_last_yahoo_ms = 0;
 
@@ -260,21 +260,41 @@ static FetchResult fetch_binance(int idx) {
     return FETCH_OK;
 }
 
-// Shortest Yahoo range that still yields CANDLE_MAX candles for the interval
-static const char* yahoo_range() {
-    if (strcmp(s_interval, "15m") == 0 || strcmp(s_interval, "30m") == 0) return "5d";
-    if (strcmp(s_interval, "1h") == 0) return "1mo";
-    if (strcmp(s_interval, "1d") == 0) return "6mo";
-    return "1d";   // 1m, 5m
+// Candidate Yahoo ranges per interval: try shortest first, fall back to wider ranges when a
+// session is empty (e.g. CME futures on weekends) or just opened (< MIN_PREFERRED_CANDLES).
+static const int MIN_PREFERRED_CANDLES = 20;
+
+static int yahoo_ranges(int idx, const char* out[3]) {
+    if (strcmp(s_interval, "1m") == 0) {
+        out[0] = "1d"; out[1] = "2d"; out[2] = "5d";
+        return 3;
+    }
+    if (strcmp(s_interval, "5m") == 0) {
+        if (s_wl[idx].market == MKT_FUTURES) {
+            out[0] = "2d"; out[1] = "5d";
+            return 2;
+        }
+        out[0] = "1d"; out[1] = "2d"; out[2] = "5d";
+        return 3;
+    }
+    if (strcmp(s_interval, "15m") == 0 || strcmp(s_interval, "30m") == 0) {
+        out[0] = "5d"; out[1] = "1mo";
+        return 2;
+    }
+    if (strcmp(s_interval, "1h") == 0) {
+        out[0] = "1mo"; out[1] = "3mo";
+        return 2;
+    }
+    out[0] = "6mo"; out[1] = "1y";   // 1d
+    return 2;
 }
 
-// Yahoo: chart.result[0].timestamp[] + indicators.quote[0].{open,high,low,close,volume}[]
-static FetchResult fetch_yahoo(int idx) {
-    char enc[24];
-    app_config_yahoo_url_symbol(s_wl[idx].symbol, enc, sizeof(enc));
+// Fetches one Yahoo chart range into s_tmp (newest CANDLE_MAX valid candles, oldest-first).
+static FetchResult fetch_yahoo_range(int idx, const char* enc, const char* range, int& out_n) {
+    out_n = 0;
 
     char url[192];
-    snprintf(url, sizeof(url), URL_YAHOO_CHART, enc, yahoo_range(), s_interval);
+    snprintf(url, sizeof(url), URL_YAHOO_CHART, enc, range, s_interval);
 
     static WiFiClientSecure cli;
     HTTPClient http;
@@ -284,7 +304,7 @@ static FetchResult fetch_yahoo(int idx) {
     http.end();
     cli.stop();
     if (body_len < 16) {
-        if (DBG) Serial.printf("[Candles] %s empty body (%u B)\n", s_wl[idx].symbol, (unsigned)body_len);
+        if (DBG) Serial.printf("[Candles] %s (%s) empty body (%u B)\n", s_wl[idx].symbol, range, (unsigned)body_len);
         return FETCH_NET_ERR;
     }
 
@@ -297,8 +317,8 @@ static FetchResult fetch_yahoo(int idx) {
     JsonDocument doc(&s_psram_alloc);
     DeserializationError err = deserializeJson(doc, s_http_buf, body_len, DeserializationOption::Filter(filter));
     if (err) {
-        if (DBG) Serial.printf("[Candles] %s JSON err: %s (len=%u)\n",
-                               s_wl[idx].symbol, err.c_str(), (unsigned)body_len);
+        if (DBG) Serial.printf("[Candles] %s (%s) JSON err: %s (len=%u)\n",
+                               s_wl[idx].symbol, range, err.c_str(), (unsigned)body_len);
         return FETCH_JSON_ERR;
     }
 
@@ -306,13 +326,13 @@ static FetchResult fetch_yahoo(int idx) {
     JsonArray ts = res["timestamp"];
     JsonVariant qq = res["indicators"]["quote"][0];
     JsonArray ao = qq["open"], ah = qq["high"], al = qq["low"], ac = qq["close"], av = qq["volume"];
-    if (ts.isNull() || ao.isNull() || ah.isNull() || al.isNull() || ac.isNull()) return FETCH_JSON_ERR;
+    if (ts.isNull() || ao.isNull() || ah.isNull() || al.isNull() || ac.isNull()) return FETCH_API_ERR;
 
+    // Scan backwards so trailing null rows (e.g. halted/after-hours gaps) never crowd out valid candles
     const int rows = ts.size();
     int n = 0;
-    // keep only the newest CANDLE_TMP_MAX rows
-    for (int i = rows > CANDLE_TMP_MAX ? rows - CANDLE_TMP_MAX : 0; i < rows; i++) {
-        if (ao[i].isNull() || ah[i].isNull() || al[i].isNull() || ac[i].isNull()) continue;  // gaps
+    for (int i = rows - 1; i >= 0 && n < CANDLE_MAX; i--) {
+        if (ao[i].isNull() || ah[i].isNull() || al[i].isNull() || ac[i].isNull()) continue;
         Candle k;
         k.o = ao[i].as<float>();
         k.h = ah[i].as<float>();
@@ -324,12 +344,50 @@ static FetchResult fetch_yahoo(int idx) {
         s_tmp_t[n] = ts[i].as<uint32_t>();
         n++;
     }
-    if (n < 2) {
-        if (DBG) Serial.printf("[Candles] %s: too few candles (%d)\n", s_wl[idx].symbol, n);
-        return FETCH_API_ERR;
+    for (int i = 0; i < n / 2; i++) {
+        Candle tc = s_tmp[i];     s_tmp[i] = s_tmp[n - 1 - i];     s_tmp[n - 1 - i] = tc;
+        uint32_t tt = s_tmp_t[i]; s_tmp_t[i] = s_tmp_t[n - 1 - i]; s_tmp_t[n - 1 - i] = tt;
     }
-    commit_series(idx, n);
-    return FETCH_OK;
+
+    out_n = n;
+    return (n >= 2) ? FETCH_OK : FETCH_API_ERR;
+}
+
+// Yahoo: chart.result[0].timestamp[] + indicators.quote[0].{open,high,low,close,volume}[]
+static FetchResult fetch_yahoo(int idx) {
+    char enc[24];
+    app_config_yahoo_url_symbol(s_wl[idx].symbol, enc, sizeof(enc));
+
+    const char* ranges[3];
+    const int range_cnt = yahoo_ranges(idx, ranges);
+
+    int best_n = 0;
+    FetchResult last_err = FETCH_API_ERR;
+
+    for (int r = 0; r < range_cnt; r++) {
+        if (WiFi.status() != WL_CONNECTED) return best_n >= 2 ? FETCH_OK : FETCH_NO_WIFI;
+
+        int n = 0;
+        FetchResult fr = fetch_yahoo_range(idx, enc, ranges[r], n);
+        if (fr == FETCH_OK && n >= 2) {
+            if (n > best_n) {
+                commit_series(idx, n);
+                best_n = n;
+            }
+            if (best_n >= MIN_PREFERRED_CANDLES) return FETCH_OK;
+        } else {
+            last_err = fr;
+        }
+        if (r + 1 < range_cnt && DBG) {
+            Serial.printf("[Candles] %s range=%s -> %d candles, fallback to %s\n",
+                          s_wl[idx].symbol, ranges[r], n, ranges[r + 1]);
+        }
+    }
+
+    if (best_n >= 2) return FETCH_OK;
+    if (DBG && last_err == FETCH_API_ERR)
+        Serial.printf("[Candles] %s: too few candles (%d)\n", s_wl[idx].symbol, best_n);
+    return last_err;
 }
 
 FetchResult fetch_candles(int idx) {

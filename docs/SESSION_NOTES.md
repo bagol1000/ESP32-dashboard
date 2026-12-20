@@ -122,3 +122,21 @@ Stan na koniec sesji (gałąź `ui-redesign`, firmware `6.1`, `FIRMWARE_NVS_VER 
 - **Stan na koniec sesji (2026-12-20, 02:10):**
   - **Firmware ESP32 (`07_LVGL_V8_Test`, gałąź `ui-redesign`):** `v6.5`, `FIRMWARE_NVS_VER = 20`, przetestowany na fizycznej płytce (wszystkie 8 wykresów ładują się poprawnie), kompilacja `arduino-cli` OK (`1 485 703 B` Flash / 47%, `83 012 B` RAM / 25%), testy hosta `16/16` + `12/12` PASS.
   - **Aplikacja towarzysząca (`..\app\tiny-hardware-preview`, gałąź `main`):** `tsc --noEmit` 0 błędów, `vitest run` `63/63` PASS.
+
+---
+
+## 6. Sesja 2026-12-20 (popołudnie) — Naprawa świec `US100` / futures CME na Yahoo (`fetch_candles.cpp`)
+
+- **Problem:** na ekranie `CANDLES` rotacja przeskakiwała z slotu `6/8 (TEM)` od razu na `8/8 (CDR.WA)` z pominięciem `7/8 (US100)`.
+- **Diagnoza na żywej płytce (`/api/v1/status` + Yahoo Finance):**
+  - Quote `US100` (`NQ=F`) działał poprawnie (`28118.25`, `+1.63%`), ale `candles_ok: false`.
+  - Dla kontraktów futures CME (`isCMEFuture: true`) w niedzielę (przed otwarciem Globex 18:00 ET) i przy zmianie sesji Yahoo dla `range=1d&interval=5m` zwraca pustą odpowiedź bez `timestamp` i z `indicators.quote: [{}]` (1140 B), podczas gdy `range=2d&interval=5m` zwraca pełne 204 świece (11,4 KB).
+- **Zmiany w `fetch_candles.cpp`:**
+  - Dodano automatyczny fallback zakresu Yahoo (`1d → 2d → 5d` dla `1m`/`5m`, start od `2d → 5d` dla `MKT_FUTURES` na `5m`, oraz fallbacki dla `15m`/`30m`/`1h`/`1d`), uruchamiany gdy sesja jest pusta lub zwraca `< 20` świec (weekend / początek sesji).
+  - Zwiększono bufor HTTP w PSRAM (`HTTP_BODY_CAP`) z 64 KB do **512 KB** (z ~6,1 MB wolnego PSRAM), żeby 23-godzinne serie futures (zwłaszcza `1m` i `5d`, do ~260 KB) nie ulegały obcięciu.
+  - Zmieniono pętlę parsowania świec Yahoo na skanowanie od końca (`rows - 1` w dół) przy zbieraniu `CANDLE_MAX`, dzięki czemu końcowe puste (`null`) wiersze nie wypierają poprawnych świec.
+- **Weryfikacja:**
+  - Testy hosta Node: `math.test.mjs` `16/16 PASS`, `market.test.mjs` `12/12 PASS`.
+  - Kompilacja `arduino-cli` (`esp32s3` QIO/OPI/16M/huge_app): OK (`1 486 203 B` Flash / 47%, `83 012 B` RAM / 25%).
+  - **Do wgrania na płytkę** przy kolejnym podłączeniu USB (i potwierdzeniu `"candles_ok": true` dla `US100` w `/api/v1/status`).
+- **Plan na kolejną sesję:** dopracowywanie aplikacji towarzyszącej (`..\app\tiny-hardware-preview\`, uruchamianie: `npm --prefix ..\app\tiny-hardware-preview run dev -- --host`).
