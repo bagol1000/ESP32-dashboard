@@ -6,6 +6,7 @@
 #include "widget_candles.h"
 #include "ui_theme.h"
 #include "ui_std.h"
+#include "ui_common.h"
 
 // Standard Redesign candlestick widget (600 x 306 left plot of Candles screen):
 // Single LV_EVENT_DRAW_MAIN handler, zero child objects, zero runtime alpha (LV_OPA_COVER).
@@ -368,8 +369,15 @@ static void draw_cb(lv_event_t* e) {
             time_t t = (time_t)s.t[time_idx[j]];
             struct tm tmv;
             localtime_r(&t, &tmv);
-            if (dates) snprintf(buf, sizeof(buf), "%02d.%02d", tmv.tm_mday, tmv.tm_mon + 1);
-            else       snprintf(buf, sizeof(buf), "%02d:%02d", tmv.tm_hour, tmv.tm_min);
+            if (dates) {
+                snprintf(buf, sizeof(buf), "%02d.%02d", tmv.tm_mday, tmv.tm_mon + 1);
+            } else if (g_ui_cfg.time_fmt_12h) {
+                int h12 = tmv.tm_hour % 12;
+                if (h12 == 0) h12 = 12;
+                snprintf(buf, sizeof(buf), "%d:%02d%c", h12, tmv.tm_min, tmv.tm_hour >= 12 ? 'p' : 'a');
+            } else {
+                snprintf(buf, sizeof(buf), "%02d:%02d", tmv.tm_hour, tmv.tm_min);
+            }
             draw_text(ctx, buf, time_lx[j], ty, time_lx[j] + TIME_LBL_W - 1,
                       COL_MUTE, STD_FONT_24, LV_TEXT_ALIGN_CENTER);
         }

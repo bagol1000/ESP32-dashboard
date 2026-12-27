@@ -35,6 +35,7 @@ void std_fmt_price(char* buf, int sz, float price, int force_dec = -1); // 182.4
 void std_fmt_pct(char* buf, int sz, float pct, int dec = 2);         // +2.91 -> "+2,91%", -1.47 -> "−1,47%"
 void std_fmt_usd(char* buf, int sz, float v, bool signed_val, int dec = 0); // "$9 984", "+$1 220", "+$84,00"
 void std_fmt_date_pl(char* buf, int sz, const struct tm& t);         // "wtorek, 22 grudnia"
+void std_fmt_time(char* buf, int sz, int hour, int min, bool fmt_12h); // "16:42" or "4:42 PM"
 void std_fmt_age_pl(char* buf, int sz, int age_sec);                 // "4 min", "2 h", "1 d"
 
 // ---- Reusable Standard UI primitives (update-in-place, zero dynamic recreation) ----

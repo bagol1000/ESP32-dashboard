@@ -259,17 +259,24 @@ int screen_calendar_update(const CalendarEvent* events, int count, CalendarState
 
         struct tm lt;
         localtime_r(&ts, &lt);
-        char tbuf[16];
-        const lv_font_t* tf = week_mode ? STD_FONT_28 : STD_FONT_32;
+        char tbuf[20];
+        const bool is12 = (g_ui_cfg.time_fmt_12h != 0);
+        const lv_font_t* tf = (week_mode || is12) ? STD_FONT_28 : STD_FONT_32;
         if (lv_obj_get_style_text_font(r.time, 0) != tf) {
             lv_obj_set_style_text_font(r.time, tf, 0);
-            lv_obj_set_y(r.time, week_mode ? (TEXT_Y + 3) : TEXT_Y);
+            lv_obj_set_y(r.time, (week_mode || is12) ? (TEXT_Y + 3) : TEXT_Y);
         }
         if (week_mode) {
             const int wday = (lt.tm_wday >= 0 && lt.tm_wday < 7) ? lt.tm_wday : 0;
-            snprintf(tbuf, sizeof(tbuf), "%s %02d:%02d", DAY_ABBR_PL[wday], lt.tm_hour, lt.tm_min);
+            if (is12) {
+                int h12 = lt.tm_hour % 12;
+                if (h12 == 0) h12 = 12;
+                snprintf(tbuf, sizeof(tbuf), "%s %d:%02d%c", DAY_ABBR_PL[wday], h12, lt.tm_min, lt.tm_hour >= 12 ? 'p' : 'a');
+            } else {
+                snprintf(tbuf, sizeof(tbuf), "%s %02d:%02d", DAY_ABBR_PL[wday], lt.tm_hour, lt.tm_min);
+            }
         } else {
-            snprintf(tbuf, sizeof(tbuf), "%02d:%02d", lt.tm_hour, lt.tm_min);
+            std_fmt_time(tbuf, sizeof(tbuf), lt.tm_hour, lt.tm_min, is12);
         }
         ui_label_set_text_safe(r.time, tbuf);
         ui_label_set_text_safe(r.name, e.name);

@@ -127,7 +127,15 @@ struct AppSettings {
     PortfolioPos   port[PORT_MAX];
     uint8_t        news_cats;                   // NEWS_CAT_* bitmask (default GENERAL | CRYPTO)
     uint8_t        news_count;                  // 3 or 4 headlines (default 4)
+    // ---- v27: Timezone, 12h/24h clock format, user-friendly device name ----
+    char           tz_iana[40];                 // e.g. "Europe/Warsaw"
+    char           tz_posix[48];                // e.g. "CET-1CEST,M3.5.0,M10.5.0/3"
+    uint8_t        time_fmt_12h;                // 0 = 24h, 1 = 12h (AM/PM)
+    char           device_name[24];             // friendly display name ("" -> "Finboard")
 };
+
+// Apply configured POSIX timezone immediately via setenv("TZ") + tzset().
+void app_config_apply_tz(const AppSettings& c);
 
 // Helpers for the 10-screen active mask & dwell arrays (spanning v24 + v25 layout cleanly).
 uint16_t app_config_active_mask(const AppSettings& c);

@@ -6,13 +6,24 @@
 #include <cmath>
 #include <cstring>
 #include "esp_heap_caps.h"
+#include "esp_random.h"
 #include "api_server.h"
 #include "app_config.h"
+#include "net_config.h"
+#include "wifi_prov.h"
+#include "ota_manager.h"
 #include "runtime_state.h"
+#include "ui_common.h"
+#include "ui_overlay.h"
 #include "secrets.h"
 
 static WebServer s_server(API_PORT);
 static bool      s_restart_pending = false;
+
+// Ephemeral 6-digit PIN pairing session (shown exclusively on physical LCD for 120 s)
+static char          s_pair_pin[8]     = "";
+static unsigned long s_pair_expires_ms = 0;
+static uint8_t       s_pair_attempts   = 0;
 
 // Route API JSON documents, scratch config, and HTTP response serialization into PSRAM
 // (~5 MB free) so /api/v1/config (~8 KB JSON) never competes with mbedTLS internal SRAM.
@@ -63,8 +74,15 @@ static void send_error(int code, const char* msg) {
 }
 
 static bool authorized() {
+    if (wifi_prov_is_ap_active()) return true;
+    String key = s_server.header("X-Api-Key");
+    if (net_config_is_paired()) {
+        if (net_config_check_token(key.c_str())) return true;
+        send_error(401, "missing or wrong X-Api-Key");
+        return false;
+    }
 #ifdef API_TOKEN
-    if (s_server.header("X-Api-Key") != API_TOKEN) {
+    if (key != API_TOKEN) {
         send_error(401, "missing or wrong X-Api-Key");
         return false;
     }
@@ -221,6 +239,12 @@ static void config_to_json(const AppSettings& c, JsonDocument& doc) {
     if (c.news_cats & NEWS_CAT_MERGER)  nc.add("Merger");
     nw["count"] = c.news_count;
 
+    JsonObject clk = doc["clock"].to<JsonObject>();
+    clk["timezone"]   = c.tz_iana[0] ? c.tz_iana : "Europe/Warsaw";
+    clk["tz_posix"]   = c.tz_posix[0] ? c.tz_posix : "CET-1CEST,M3.5.0,M10.5.0/3";
+    clk["format_12h"] = c.time_fmt_12h != 0;
+    doc["device_name"] = c.device_name;
+
     JsonArray wl = doc["watchlist"].to<JsonArray>();
     for (int i = 0; i < c.wl_count; i++) {
         JsonObject e = wl.add<JsonObject>();
@@ -249,6 +273,7 @@ static void config_to_json(const AppSettings& c, JsonDocument& doc) {
     a.add(90);
     a.add(270);
     opt["watchlist_max"] = WL_MAX;
+    opt["portfolio_max"] = PORT_MAX;
 }
 
 // Applies the keys present in 'doc' on top of 'c'. Returns NULL on success or an error text.
@@ -605,24 +630,65 @@ static const char* json_to_config(JsonDocument& doc, AppSettings& c) {
             c.news_count = (uint8_t)v;
         }
     }
+    if (!doc["clock"].isNull()) {
+        JsonObject clk = doc["clock"];
+        if (clk.isNull()) return "clock must be an object";
+        if (!clk["timezone"].isNull()) {
+            const char* tz = clk["timezone"] | "";
+            if (tz[0]) {
+                strncpy(c.tz_iana, tz, sizeof(c.tz_iana) - 1);
+                c.tz_iana[sizeof(c.tz_iana) - 1] = '\0';
+            }
+        }
+        if (!clk["tz_posix"].isNull()) {
+            const char* pos = clk["tz_posix"] | "";
+            if (pos[0]) {
+                strncpy(c.tz_posix, pos, sizeof(c.tz_posix) - 1);
+                c.tz_posix[sizeof(c.tz_posix) - 1] = '\0';
+            }
+        }
+        if (!clk["format_12h"].isNull()) {
+            if (!clk["format_12h"].is<bool>()) return "clock.format_12h must be boolean";
+            c.time_fmt_12h = clk["format_12h"].as<bool>() ? 1 : 0;
+        }
+    }
+    if (!doc["device_name"].isNull()) {
+        const char* dn = doc["device_name"] | "";
+        strncpy(c.device_name, dn, sizeof(c.device_name) - 1);
+        c.device_name[sizeof(c.device_name) - 1] = '\0';
+    }
     return NULL;
 }
 
 // ---------------------------------------------------------------- handlers
 
 static void handle_info() {
-    if (!authorized()) return;
+    // Public discovery endpoint (no secrets exposed) so companion app can probe pairing & OTA capability
+    AppSettings cur;
+    app_config_get(cur);
+    char mac4[8], ssid[NET_SSID_MAX];
+    net_config_mac4(mac4, sizeof(mac4));
+    net_config_get_wifi(ssid, sizeof(ssid), NULL, 0);
+
     JsonDocument doc(&s_api_alloc);
-    doc["name"]       = FIRMWARE_NAME;
-    doc["firmware"]   = FIRMWARE_VER;
-    doc["api"]        = 1;
-    doc["hostname"]   = API_MDNS_NAME ".local";
-    doc["ip"]         = WiFi.localIP().toString();
-    doc["rssi"]       = WiFi.RSSI();
-    doc["uptime_sec"] = (uint32_t)(millis() / 1000UL);
-    doc["heap_kb"]    = ESP.getFreeHeap() / 1024;
-    doc["psram_kb"]   = ESP.getFreePsram() / 1024;
-    doc["generation"] = app_config_generation();
+    doc["name"]         = FIRMWARE_NAME;
+    doc["device_name"]  = cur.device_name[0] ? cur.device_name : "Finboard";
+    doc["firmware"]     = FIRMWARE_VER;
+    doc["api"]          = 1;
+    doc["hostname"]     = API_MDNS_NAME ".local";
+    doc["mac_id"]       = mac4;
+    doc["ip"]           = wifi_prov_is_ap_active() ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
+    doc["rssi"]         = WiFi.RSSI();
+    doc["wifi_ssid"]    = ssid;
+    doc["ap_mode"]      = wifi_prov_is_ap_active();
+    doc["paired"]       = net_config_is_paired();
+    doc["ota_capable"]  = ota_manager_is_capable();
+    doc["timezone"]     = cur.tz_iana;
+    doc["format_12h"]   = cur.time_fmt_12h != 0;
+    doc["uptime_sec"]   = (uint32_t)(millis() / 1000UL);
+    doc["heap_kb"]      = ESP.getFreeHeap() / 1024;
+    doc["psram_kb"]     = ESP.getFreePsram() / 1024;
+    doc["generation"]   = app_config_generation();
     send_json(200, doc);
 }
 
@@ -866,10 +932,214 @@ static void handle_restart() {
     s_restart_pending = true;
 }
 
+// ---- Consumer Wi-Fi provisioning & scan ----
+
+static void handle_portal_root() {
+    if (wifi_prov_is_ap_active()) {
+        s_server.send_P(200, "text/html; charset=utf-8", wifi_prov_portal_html());
+    } else {
+        handle_info();
+    }
+}
+
+static void handle_wifi_scan() {
+    if (!authorized()) return;
+    WifiNetInfo nets[WIFI_SCAN_MAX];
+    const int n = wifi_prov_scan(nets, WIFI_SCAN_MAX);
+    JsonDocument doc(&s_api_alloc);
+    JsonArray arr = doc["networks"].to<JsonArray>();
+    for (int i = 0; i < n; i++) {
+        JsonObject o = arr.add<JsonObject>();
+        o["ssid"] = nets[i].ssid;
+        o["rssi"] = nets[i].rssi;
+        o["open"] = nets[i].open;
+    }
+    send_json(200, doc);
+}
+
+static void handle_wifi_connect() {
+    if (!authorized()) return;
+    if (!s_server.hasArg("plain")) { send_error(400, "missing JSON body"); return; }
+    JsonDocument in(&s_api_alloc);
+    if (deserializeJson(in, s_server.arg("plain"))) { send_error(400, "invalid JSON"); return; }
+    const char* ssid = in["ssid"] | "";
+    const char* pass = in["password"] | "";
+    if (!ssid[0] || strlen(ssid) >= NET_SSID_MAX) { send_error(400, "invalid ssid"); return; }
+    if (strlen(pass) >= NET_PASS_MAX) { send_error(400, "password too long"); return; }
+
+    if (!net_config_set_wifi(ssid, pass, true)) {
+        send_error(500, "failed to save wifi credentials");
+        return;
+    }
+    JsonDocument out(&s_api_alloc);
+    out["ok"]         = true;
+    out["ssid"]       = ssid;
+    out["restarting"] = true;
+    send_json(200, out);
+    s_restart_pending = true;
+}
+
+// ---- Consumer 6-digit PIN Pairing ----
+
+static void handle_pair_start() {
+    // Allow unauthenticated start only when not yet paired; paired boards require current key to add another client
+    if (net_config_is_paired() && !authorized()) return;
+
+    const uint32_t code = esp_random() % 1000000UL;
+    snprintf(s_pair_pin, sizeof(s_pair_pin), "%06lu", (unsigned long)code);
+    s_pair_expires_ms = millis() + 120000UL;
+    s_pair_attempts   = 0;
+
+    if (example_lvgl_lock(500)) {
+        ui_overlay_show_pairing(s_pair_pin, 120);
+        example_lvgl_unlock();
+    }
+
+    JsonDocument out(&s_api_alloc);
+    out["ok"]         = true;
+    out["expires_in"] = 120;
+    send_json(200, out);
+}
+
+static void handle_pair_confirm() {
+    if (!s_server.hasArg("plain")) { send_error(400, "missing JSON body"); return; }
+    if (!s_pair_pin[0] || (long)(millis() - s_pair_expires_ms) >= 0) {
+        s_pair_pin[0] = '\0';
+        send_error(410, "pairing session expired");
+        return;
+    }
+    if (s_pair_attempts >= 5) {
+        s_pair_pin[0] = '\0';
+        if (example_lvgl_lock(300)) { ui_overlay_clear(); example_lvgl_unlock(); }
+        send_error(429, "too many invalid PIN attempts");
+        return;
+    }
+
+    JsonDocument in(&s_api_alloc);
+    if (deserializeJson(in, s_server.arg("plain"))) { send_error(400, "invalid JSON"); return; }
+    const char* pin = in["pin"] | "";
+    if (strlen(pin) != 6 || strcmp(pin, s_pair_pin) != 0) {
+        s_pair_attempts++;
+        send_error(403, "invalid PIN");
+        return;
+    }
+
+    char token[NET_TOKEN_MAX];
+    net_config_generate_token(token, sizeof(token));
+    if (!net_config_set_pairing(true, token, true)) {
+        send_error(500, "failed to store pairing token");
+        return;
+    }
+    s_pair_pin[0] = '\0';
+    if (example_lvgl_lock(500)) {
+        ui_overlay_clear();
+        example_lvgl_unlock();
+    }
+
+    JsonDocument out(&s_api_alloc);
+    out["ok"]     = true;
+    out["paired"] = true;
+    out["token"]  = token;
+    send_json(200, out);
+}
+
+static void handle_pair_reset() {
+    if (!authorized()) return;
+    s_pair_pin[0] = '\0';
+    net_config_set_pairing(false, "", true);
+    if (example_lvgl_lock(300)) { ui_overlay_clear(); example_lvgl_unlock(); }
+    JsonDocument out(&s_api_alloc);
+    out["ok"]     = true;
+    out["paired"] = false;
+    send_json(200, out);
+}
+
+// ---- Consumer 1-Click OTA ----
+
+static void ota_status_to_json(const OtaStatus& st, JsonDocument& doc) {
+    doc["state"]           = ota_state_name(st.state);
+    doc["progress"]        = st.progress;
+    doc["ota_capable"]     = st.ota_capable;
+    doc["available"]       = st.available;
+    doc["current_version"] = st.current_ver;
+    doc["latest_version"]  = st.latest_ver[0] ? st.latest_ver : st.current_ver;
+    doc["notes"]           = st.notes;
+    doc["error"]           = st.error;
+}
+
+static void handle_ota_status() {
+    if (!authorized()) return;
+    OtaStatus st;
+    ota_manager_get_status(st);
+    JsonDocument doc(&s_api_alloc);
+    ota_status_to_json(st, doc);
+    send_json(200, doc);
+}
+
+static void handle_ota_check() {
+    if (!authorized()) return;
+    char url[NET_OTA_URL_MAX] = "";
+    if (s_server.hasArg("plain") && s_server.arg("plain").length() > 0) {
+        JsonDocument in(&s_api_alloc);
+        if (!deserializeJson(in, s_server.arg("plain"))) {
+            const char* u = in["url"] | "";
+            if (u[0]) {
+                strncpy(url, u, sizeof(url) - 1);
+                if (in["save"] | false) net_config_set_ota_url(url, true);
+            }
+        }
+    }
+    OtaStatus st;
+    ota_manager_check(url[0] ? url : NULL, st);
+    JsonDocument doc(&s_api_alloc);
+    ota_status_to_json(st, doc);
+    send_json(200, doc);
+}
+
+static void handle_ota_start() {
+    if (!authorized()) return;
+    char url[192] = "";
+    char sha[65]  = "";
+    if (s_server.hasArg("plain") && s_server.arg("plain").length() > 0) {
+        JsonDocument in(&s_api_alloc);
+        if (!deserializeJson(in, s_server.arg("plain"))) {
+            const char* u = in["url"] | "";
+            const char* s = in["sha256"] | "";
+            if (u[0]) strncpy(url, u, sizeof(url) - 1);
+            if (s[0]) strncpy(sha, s, sizeof(sha) - 1);
+        }
+    }
+    char err[96] = "";
+    if (!ota_manager_start(url[0] ? url : NULL, sha[0] ? sha : NULL, err, sizeof(err))) {
+        send_error(400, err[0] ? err : "cannot start OTA");
+        return;
+    }
+    JsonDocument doc(&s_api_alloc);
+    doc["ok"]    = true;
+    doc["state"] = "downloading";
+    send_json(200, doc);
+}
+
+static void handle_factory_reset() {
+    if (!authorized()) return;
+    net_config_factory_reset(true);
+    JsonDocument doc(&s_api_alloc);
+    doc["ok"]         = true;
+    doc["restarting"] = true;
+    send_json(200, doc);
+    s_restart_pending = true;
+}
+
 static void handle_not_found() {
     if (s_server.method() == HTTP_OPTIONS) {   // CORS preflight
         add_cors();
         s_server.send(204);
+        return;
+    }
+    if (wifi_prov_is_ap_active()) {
+        // Redirect captive-portal probes (Android/iOS/Windows) straight to setup page
+        s_server.sendHeader("Location", "http://192.168.4.1/", true);
+        s_server.send(302, "text/plain", "");
         return;
     }
     send_error(404, "not found");
@@ -877,28 +1147,73 @@ static void handle_not_found() {
 
 // ---------------------------------------------------------------- task
 
-static void task_api(void* p) {
-    while (WiFi.status() != WL_CONNECTED) vTaskDelay(pdMS_TO_TICKS(500));
+static void start_mdns_services() {
+    char mac4[8];
+    net_config_mac4(mac4, sizeof(mac4));
+    AppSettings cur;
+    app_config_get(cur);
 
-    if (MDNS.begin(API_MDNS_NAME)) MDNS.addService("http", "tcp", API_PORT);
-    else if (DBG) Serial.println("[API] mDNS start failed");
+    if (MDNS.begin(API_MDNS_NAME)) {
+        MDNS.addService("http", "tcp", API_PORT);
+        MDNS.addService("finboard", "tcp", API_PORT);
+        MDNS.addServiceTxt("finboard", "tcp", "id", (const char*)mac4);
+        MDNS.addServiceTxt("finboard", "tcp", "ver", (const char*)FIRMWARE_VER);
+        MDNS.addServiceTxt("finboard", "tcp", "paired", net_config_is_paired() ? "1" : "0");
+        MDNS.addServiceTxt("finboard", "tcp", "name", cur.device_name[0] ? (const char*)cur.device_name : "Finboard");
+        if (DBG) Serial.printf("[API] mDNS: http://%s.local  (_finboard._tcp id=%s)\n", API_MDNS_NAME, mac4);
+    } else if (DBG) {
+        Serial.println("[API] mDNS start failed");
+    }
+}
+
+static void task_api(void* p) {
+    (void)p;
+    // Wait until either STA Wi-Fi connects or SoftAP provisioning starts
+    while (WiFi.status() != WL_CONNECTED && !wifi_prov_is_ap_active()) {
+        vTaskDelay(pdMS_TO_TICKS(300));
+    }
+
+    bool mdns_started = false;
+    if (WiFi.status() == WL_CONNECTED) {
+        start_mdns_services();
+        mdns_started = true;
+    }
 
     static const char* headers[] = {"X-Api-Key"};
     s_server.collectHeaders(headers, 1);
-    s_server.on("/api/v1/info",    HTTP_GET,  handle_info);
-    s_server.on("/api/v1/config",  HTTP_GET,  handle_get_config);
-    s_server.on("/api/v1/config",  HTTP_POST, handle_post_config);
-    s_server.on("/api/v1/status",  HTTP_GET,  handle_status);
-    s_server.on("/api/v1/control", HTTP_POST, handle_control);
-    s_server.on("/api/v1/restart", HTTP_POST, handle_restart);
+    s_server.on("/",                      HTTP_GET,  handle_portal_root);
+    s_server.on("/api/v1/info",           HTTP_GET,  handle_info);
+    s_server.on("/api/v1/config",         HTTP_GET,  handle_get_config);
+    s_server.on("/api/v1/config",         HTTP_POST, handle_post_config);
+    s_server.on("/api/v1/status",         HTTP_GET,  handle_status);
+    s_server.on("/api/v1/control",        HTTP_POST, handle_control);
+    s_server.on("/api/v1/restart",        HTTP_POST, handle_restart);
+    s_server.on("/api/v1/wifi/scan",      HTTP_GET,  handle_wifi_scan);
+    s_server.on("/api/v1/wifi/connect",   HTTP_POST, handle_wifi_connect);
+    s_server.on("/api/v1/pair/start",     HTTP_POST, handle_pair_start);
+    s_server.on("/api/v1/pair/confirm",   HTTP_POST, handle_pair_confirm);
+    s_server.on("/api/v1/pair/reset",     HTTP_POST, handle_pair_reset);
+    s_server.on("/api/v1/ota/status",     HTTP_GET,  handle_ota_status);
+    s_server.on("/api/v1/ota/check",      HTTP_POST, handle_ota_check);
+    s_server.on("/api/v1/ota/start",      HTTP_POST, handle_ota_start);
+    s_server.on("/api/v1/factory_reset",  HTTP_POST, handle_factory_reset);
     s_server.onNotFound(handle_not_found);
     s_server.begin();
-    if (DBG) Serial.printf("[API] http://%s.local  (http://%s)\n", API_MDNS_NAME, WiFi.localIP().toString().c_str());
+    if (DBG) {
+        Serial.printf("[API] HTTP listening on %s\n",
+                      wifi_prov_is_ap_active() ? WiFi.softAPIP().toString().c_str()
+                                               : WiFi.localIP().toString().c_str());
+    }
 
     for (;;) {
+        if (!mdns_started && WiFi.status() == WL_CONNECTED) {
+            start_mdns_services();
+            mdns_started = true;
+        }
+        wifi_prov_tick();
         s_server.handleClient();
         if (s_restart_pending) {
-            vTaskDelay(pdMS_TO_TICKS(500));   // let the response leave
+            vTaskDelay(pdMS_TO_TICKS(600));   // let the response leave
             ESP.restart();
         }
         vTaskDelay(pdMS_TO_TICKS(10));

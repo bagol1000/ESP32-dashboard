@@ -8,6 +8,11 @@
 #include "fetch_earnings.h"
 #include "fetch_news.h"
 #include "app_config.h"
+#include "net_config.h"
+#include "wifi_prov.h"
+#include "ota_manager.h"
+#include "ui_common.h"
+#include "ui_overlay.h"
 #include "runtime_state.h"
 #include "secrets.h"
 
@@ -353,6 +358,10 @@ static void task_data(void* p) {
             if (DBG) Serial.println("[TaskData] Manual refresh requested");
         }
 
+        if (ota_manager_is_active() || wifi_prov_is_ap_active()) {
+            vTaskDelay(pdMS_TO_TICKS(500));
+            continue;
+        }
         if (WiFi.status() != WL_CONNECTED) {
             vTaskDelay(pdMS_TO_TICKS(1000));
             continue;
@@ -522,9 +531,37 @@ static void task_data(void* p) {
 
 static void task_wifi(void* p) {
     if (DBG) Serial.println("[TaskWiFi] Started");
+    unsigned long disconn_since = 0;
 
     for (;;) {
+        if (ota_manager_is_active()) {
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            continue;
+        }
         bool ok = (WiFi.status() == WL_CONNECTED);
+
+        if (ok) {
+            disconn_since = 0;
+            if (wifi_prov_is_ap_active()) {
+                wifi_prov_stop_ap();
+                if (example_lvgl_lock(300)) {
+                    ui_overlay_clear();
+                    example_lvgl_unlock();
+                }
+            }
+        } else if (!wifi_prov_is_ap_active()) {
+            if (disconn_since == 0) disconn_since = millis();
+            // After 45 s offline with saved NVS Wi-Fi (wrong password / moved router), fall back to SoftAP
+            if (net_config_has_saved_wifi() && (millis() - disconn_since >= 45000UL)) {
+                wifi_prov_start_ap();
+                char ap[24];
+                wifi_prov_ap_ssid(ap, sizeof(ap));
+                if (example_lvgl_lock(300)) {
+                    ui_overlay_show_wifi_setup(ap);
+                    example_lvgl_unlock();
+                }
+            }
+        }
 
         if (ok != s_wifi_ok) {
             s_wifi_ok = ok;
@@ -539,10 +576,15 @@ static void task_wifi(void* p) {
                 if (DBG) Serial.printf("[TaskWiFi] Connected %s\n", m.payload.wifi.ip);
             } else {
                 m.payload.wifi.ip[0] = '\0';
-                if (DBG) Serial.println("[TaskWiFi] Disconnected, reconnecting...");
-                WiFi.disconnect();
-                vTaskDelay(pdMS_TO_TICKS(1000));
-                WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+                if (!wifi_prov_is_ap_active()) {
+                    char ssid[NET_SSID_MAX], pass[NET_PASS_MAX];
+                    if (net_config_get_wifi(ssid, sizeof(ssid), pass, sizeof(pass))) {
+                        if (DBG) Serial.printf("[TaskWiFi] Disconnected, reconnecting to %s...\n", ssid);
+                        WiFi.disconnect();
+                        vTaskDelay(pdMS_TO_TICKS(1000));
+                        WiFi.begin(ssid, pass);
+                    }
+                }
             }
 
             task_manager_send(m, 50);

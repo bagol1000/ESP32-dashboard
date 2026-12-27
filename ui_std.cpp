@@ -237,6 +237,22 @@ void std_fmt_date_pl(char* buf, int sz, const struct tm& t) {
     snprintf(buf, sz, "%s, %d %s", DAYS[d], t.tm_mday, MONTHS[m]);
 }
 
+void std_fmt_time(char* buf, int sz, int hour, int min, bool fmt_12h) {
+    if (!buf || sz <= 0) return;
+    if (hour < 0) hour = 0;
+    if (hour > 23) hour %= 24;
+    if (min < 0) min = 0;
+    if (min > 59) min %= 60;
+    if (fmt_12h) {
+        const bool pm = (hour >= 12);
+        int h12 = hour % 12;
+        if (h12 == 0) h12 = 12;
+        snprintf(buf, sz, "%d:%02d %s", h12, min, pm ? "PM" : "AM");
+    } else {
+        snprintf(buf, sz, "%02d:%02d", hour, min);
+    }
+}
+
 void std_fmt_age_pl(char* buf, int sz, int age_sec) {
     if (age_sec < 60)         snprintf(buf, sz, "teraz");
     else if (age_sec < 3600)  snprintf(buf, sz, "%d min", age_sec / 60);

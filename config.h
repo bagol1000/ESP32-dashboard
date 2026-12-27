@@ -143,8 +143,11 @@ extern UiPalette g_pal;
 #define TASK_DATA_STACK     16384
 #define TASK_WIFI_STACK     4096
 
-// bumped on screen-layout or AppSettings changes - v20..v25 -> v26 migrates cleanly
-#define FIRMWARE_NVS_VER    26
+// bumped on screen-layout or AppSettings changes - v20..v26 -> v27 migrates cleanly
+#define FIRMWARE_NVS_VER    27
+
+// Default OTA manifest JSON URL (can be overridden in NVS or per /api/v1/ota/check call)
+#define OTA_DEFAULT_MANIFEST_URL ""
 
 #define DBG true
 

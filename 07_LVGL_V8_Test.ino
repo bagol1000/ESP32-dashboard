@@ -8,6 +8,9 @@
 #include "secrets.h"
 #include "config.h"
 #include "app_config.h"
+#include "net_config.h"
+#include "wifi_prov.h"
+#include "ota_manager.h"
 #include "runtime_state.h"
 #include "api_server.h"
 #include "market_hours.h"
@@ -532,10 +535,21 @@ static bool ui_apply_config(bool first) {
         old.alert_count != g_ui_cfg.alert_count ||
         memcmp(old.alerts, g_ui_cfg.alerts, sizeof(old.alerts)) != 0);
     const bool rot_changed         = !first && (old.orientation != g_ui_cfg.orientation);
+    const bool clock_changed       = !first && (
+        strcmp(old.tz_posix, g_ui_cfg.tz_posix) != 0 ||
+        old.time_fmt_12h != g_ui_cfg.time_fmt_12h);
     const bool resumed_rotate      = !first && !old.auto_rotate && g_ui_cfg.auto_rotate;
 
     if (rot_changed) {
         lvgl_port_set_rotation(g_ui_cfg.orientation);
+    }
+    if (first || clock_changed) {
+        app_config_apply_tz(g_ui_cfg);
+    }
+    if (clock_changed && g_ui_cfg.ui_style != UI_STYLE_POSTER) {
+        s_cal_today = screen_calendar_update(s_cal, s_cal_count, s_cal_state, cal_highlight_active());
+        if (s_night_ambient_shown) sync_night_mode(millis(), true);
+        if (s_chart_idx >= 0) chart_show(s_chart_idx);
     }
     ui_poster_apply_theme();
 
@@ -1734,23 +1748,37 @@ void setup() {
     Serial.println("\n=== " FIRMWARE_NAME " v" FIRMWARE_VER " (landscape) ===\n");
     Serial.printf("[Setup] Heap: %dKB  PSRAM: %dKB\n", ESP.getFreeHeap() / 1024, ESP.getFreePsram() / 1024);
 
+    // Load saved settings & network credentials before WiFi/TZ bring-up
+    app_config_init();
+    net_config_init();
+
+    AppSettings boot_cfg;
+    app_config_get(boot_cfg);
+    const char* boot_tz = boot_cfg.tz_posix[0] ? boot_cfg.tz_posix : "CET-1CEST,M3.5.0,M10.5.0/3";
+
     // WiFi must start before LCD DMA to avoid DMA conflict
-    Serial.printf("[Setup] WiFi: %s\n", WIFI_SSID);
-    Serial.flush();
-    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-    // configTzTime with POSIX string handles DST automatically (configTime(0,0,...) does not)
-    configTzTime("CET-1CEST,M3.5.0,M10.5.0/3", "pool.ntp.org", "time.nist.gov");
-    Serial.println("[Setup] WiFi.begin() OK, TZ=Europe/Warsaw");
-    Serial.flush();
+    char wifi_ssid[NET_SSID_MAX], wifi_pass[NET_PASS_MAX];
+    const bool have_wifi = net_config_get_wifi(wifi_ssid, sizeof(wifi_ssid), wifi_pass, sizeof(wifi_pass));
+    if (have_wifi) {
+        Serial.printf("[Setup] WiFi: %s\n", wifi_ssid);
+        Serial.flush();
+        WiFi.mode(WIFI_STA);
+        WiFi.begin(wifi_ssid, wifi_pass);
+        configTzTime(boot_tz, "pool.ntp.org", "time.nist.gov");
+        Serial.printf("[Setup] WiFi.begin() OK, TZ=%s\n", boot_cfg.tz_iana);
+        Serial.flush();
 
-    for (int i = 0; i < 10 && WiFi.status() != WL_CONNECTED; i++) {
-        delay(500);
-        Serial.print(".");
+        for (int i = 0; i < 10 && WiFi.status() != WL_CONNECTED; i++) {
+            delay(500);
+            Serial.print(".");
+        }
+        if (WiFi.status() == WL_CONNECTED) Serial.printf(" OK  IP: %s\n", WiFi.localIP().toString().c_str());
+        else                               Serial.println(" connecting in background...");
+    } else {
+        Serial.println("[Setup] No WiFi credentials -> starting SoftAP setup mode");
+        wifi_prov_start_ap();
     }
-    if (WiFi.status() == WL_CONNECTED) Serial.printf(" OK  IP: %s\n", WiFi.localIP().toString().c_str());
-    else                               Serial.println(" connecting in background...");
 
-    app_config_init();           // settings + theme colours: must run before any UI is built
     runtime_state_init();
     data_manager_init();
     fetch_macro_init();
@@ -1766,12 +1794,9 @@ void setup() {
 
     Serial.println("[Setup] Starting LVGL...");
     Serial.flush();
-    {
-        AppSettings boot_cfg;
-        app_config_get(boot_cfg);
-        lvgl_port_set_rotation(boot_cfg.orientation);
-    }
+    lvgl_port_set_rotation(boot_cfg.orientation);
     lvgl_port_init();
+    ota_manager_init();          // confirm OTA image valid (cancels bootloader rollback)
     Serial.printf("[Setup] LVGL started, heap=%dKB psram=%dKB\n", ESP.getFreeHeap() / 1024, ESP.getFreePsram() / 1024);
 
     s_wifi_on = (WiFi.status() == WL_CONNECTED);
@@ -1812,6 +1837,12 @@ void setup() {
         update_status(millis());
         if (g_ui_cfg.ui_style == UI_STYLE_POSTER && ui_poster_is_screen_supported(first_scr)) {
             show_poster_current(millis(), true);
+        }
+
+        if (wifi_prov_is_ap_active()) {
+            char ap[24];
+            wifi_prov_ap_ssid(ap, sizeof(ap));
+            ui_overlay_show_wifi_setup(ap);
         }
 
         Serial.printf("[Setup] UI done, heap=%dKB psram=%dKB\n", ESP.getFreeHeap() / 1024, ESP.getFreePsram() / 1024);

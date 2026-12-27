@@ -19,7 +19,10 @@ enum OverlayMode : uint8_t {
     OVL_MESSAGE     = 1,
     OVL_POMODORO    = 2,
     OVL_ALERT       = 3,
-    OVL_MACRO_ALERT = 4
+    OVL_MACRO_ALERT = 4,
+    OVL_PAIRING     = 5,
+    OVL_WIFI_SETUP  = 6,
+    OVL_OTA         = 7
 };
 
 static const lv_coord_t PROG_H = 12;
@@ -55,13 +58,20 @@ static lv_obj_t* s_mal_cnt     = NULL;
 static lv_obj_t* s_mal_title   = NULL;
 static lv_obj_t* s_mal_detail  = NULL;
 
-// Shared bottom 12 px progress bar (Komunikat & Pomodoro)
+// Pane 5: System / Consumer screens (Pairing PIN, Wi-Fi SoftAP Setup, OTA Progress)
+static lv_obj_t* s_pane_sys    = NULL;
+static lv_obj_t* s_sys_big     = NULL;
+static lv_obj_t* s_sys_sub1    = NULL;
+static lv_obj_t* s_sys_sub2    = NULL;
+
+// Shared bottom 12 px progress bar (Komunikat, Pomodoro, Pairing, OTA)
 static lv_obj_t* s_prog_trk    = NULL;
 static lv_obj_t* s_prog_fill   = NULL;
 
 // Night Ambient Clock overlay (always dark #050507, 820 x 311)
 static lv_obj_t* s_night_root   = NULL;
 static lv_obj_t* s_night_clk    = NULL;
+static lv_obj_t* s_night_ampm   = NULL;
 static lv_obj_t* s_night_date   = NULL;
 static lv_obj_t* s_night_col    = NULL;
 static lv_obj_t* s_night_box[2] = {NULL, NULL};
@@ -101,7 +111,7 @@ static bool fmt_clock_hhmm(char* buf, size_t sz, int* out_min = NULL) {
     }
     struct tm t;
     localtime_r(&now, &t);
-    snprintf(buf, sz, "%02d:%02d", t.tm_hour, t.tm_min);
+    std_fmt_time(buf, (int)sz, t.tm_hour, t.tm_min, g_ui_cfg.time_fmt_12h != 0);
     if (out_min) *out_min = t.tm_hour * 60 + t.tm_min;
     return true;
 }
@@ -119,7 +129,7 @@ static void set_top_bar(const char* left, const char* right, uint32_t col,
 }
 
 static void update_top_clock(lv_coord_t pad_x, lv_coord_t y, bool force) {
-    char clk[8];
+    char clk[16];
     int cur_min = -1;
     fmt_clock_hhmm(clk, sizeof(clk), &cur_min);
     if (!force && cur_min == s_last_clk_min) return;
@@ -129,8 +139,8 @@ static void update_top_clock(lv_coord_t pad_x, lv_coord_t y, bool force) {
 }
 
 static void show_only_pane(lv_obj_t* active) {
-    lv_obj_t* panes[4] = {s_pane_msg, s_pane_pomo, s_pane_alert, s_pane_mal};
-    for (int i = 0; i < 4; i++) {
+    lv_obj_t* panes[5] = {s_pane_msg, s_pane_pomo, s_pane_alert, s_pane_mal, s_pane_sys};
+    for (int i = 0; i < 5; i++) {
         if (!panes[i]) continue;
         if (panes[i] == active) lv_obj_clear_flag(panes[i], LV_OBJ_FLAG_HIDDEN);
         else                    lv_obj_add_flag(panes[i], LV_OBJ_FLAG_HIDDEN);
@@ -355,6 +365,24 @@ void ui_overlay_init() {
     s_mal_detail = std_label(s_pane_mal, "", 0xFFFFFF, STD_FONT_28);
     lv_obj_align(s_mal_detail, LV_ALIGN_BOTTOM_RIGHT, 0, -6);
 
+    // ---- Pane 5: System / Consumer screens (Pairing PIN, Wi-Fi Setup, OTA Progress) ----
+    s_pane_sys = lv_obj_create(s_root);
+    strip_obj(s_pane_sys);
+    lv_obj_set_pos(s_pane_sys, 40, 62);
+    lv_obj_set_size(s_pane_sys, STD_SCREEN_W - 80, PROG_Y - 70);
+    lv_obj_set_flex_flow(s_pane_sys, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(s_pane_sys, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_row(s_pane_sys, 10, 0);
+
+    s_sys_big = std_label(s_pane_sys, "", COL_TEXT, STD_FONT_108N);
+    lv_obj_set_style_text_letter_space(s_sys_big, -2, 0);
+
+    s_sys_sub1 = std_label(s_pane_sys, "", COL_TEXT, STD_FONT_32);
+    lv_obj_set_width(s_sys_sub1, STD_SCREEN_W - 80);
+
+    s_sys_sub2 = std_label(s_pane_sys, "", COL_MUTE, STD_FONT_28);
+    lv_obj_set_width(s_sys_sub2, STD_SCREEN_W - 80);
+
     // ---- Shared bottom 12 px progress bar (y = 299..310) ----
     s_prog_trk  = std_box(s_root, 0, PROG_Y, STD_SCREEN_W, PROG_H, COL_LINE, 0);
     s_prog_fill = std_box(s_root, 0, PROG_Y, 0, PROG_H, COL_ACCENT, 0);
@@ -368,6 +396,9 @@ void ui_overlay_init() {
     s_night_clk = std_label(s_night_root, "00:00", COL_NIGHT_FG, STD_FONT_168N);
     lv_obj_set_style_text_letter_space(s_night_clk, -5, 0);
     lv_obj_set_pos(s_night_clk, 44, 42);
+
+    s_night_ampm = std_label(s_night_root, "", COL_NIGHT_SUB, STD_FONT_32);
+    lv_obj_add_flag(s_night_ampm, LV_OBJ_FLAG_HIDDEN);
 
     s_night_date = std_label(s_night_root, "", COL_NIGHT_SUB, STD_FONT_32);
     lv_obj_set_pos(s_night_date, 48, 224);
@@ -468,7 +499,7 @@ void ui_overlay_show_pomodoro(const char* label, uint32_t total_sec, uint32_t re
         snprintf(lbuf, sizeof(lbuf), "Pomodoro, %s", label);
     }
 
-    char clk[8];
+    char clk[16];
     fmt_clock_hhmm(clk, sizeof(clk), &s_last_clk_min);
     set_top_bar(lbuf, clk, top, STD_FONT_28, 32, 22);
 
@@ -499,7 +530,7 @@ void ui_overlay_show_alert(const char* symbol, float change_pct, float price, ui
     show_only_pane(s_pane_alert);
 
     const char* hdr = (kind && kind[0]) ? kind : "Du\xC5\xBCy ruch";
-    char clk[8];
+    char clk[16];
     fmt_clock_hhmm(clk, sizeof(clk), &s_last_clk_min);
     set_top_bar(hdr, clk, top, STD_FONT_28, 32, 22);
 
@@ -562,7 +593,7 @@ void ui_overlay_show_macro_alert(const char* title, const char* countdown, const
     ui_set_bg_color_safe(s_root, COL_MACRO_RED);
     show_only_pane(s_pane_mal);
 
-    char clk[8];
+    char clk[16];
     fmt_clock_hhmm(clk, sizeof(clk), &s_last_clk_min);
     set_top_bar("Dane makro z USA", clk, 0xFFFFFF, STD_FONT_32, 40, 22);
 
@@ -616,6 +647,120 @@ void ui_overlay_show_macro_alert(const char* title, const char* countdown, const
     lv_obj_move_foreground(s_root);
 }
 
+void ui_overlay_show_pairing(const char* pin6, uint32_t duration_sec) {
+    if (!s_root) ui_overlay_init();
+    if (duration_sec == 0) duration_sec = 120;
+
+    s_mode          = OVL_PAIRING;
+    s_total_sec     = duration_sec;
+    s_rem_sec       = duration_sec;
+    s_running       = true;
+    s_last_tick_ms  = millis();
+    s_last_clk_min  = -1;
+    s_mal_countdown = false;
+
+    ui_set_bg_color_safe(s_root, COL_BG);
+    show_only_pane(s_pane_sys);
+
+    char mm[12], rbuf[28];
+    fmt_mmss(mm, sizeof(mm), duration_sec);
+    snprintf(rbuf, sizeof(rbuf), "jeszcze %s", mm);
+    set_top_bar("Parowanie aplikacji", rbuf, COL_MUTE, STD_FONT_28, 40, 22);
+
+    // Format 6-digit PIN as "123 456" in crisp 108 px tabular font
+    char pfmt[16] = "000 000";
+    if (pin6 && strlen(pin6) == 6) {
+        snprintf(pfmt, sizeof(pfmt), "%.3s %.3s", pin6, pin6 + 3);
+    } else if (pin6 && pin6[0]) {
+        strncpy(pfmt, pin6, sizeof(pfmt) - 1);
+    }
+
+    lv_obj_set_style_text_font(s_sys_big, STD_FONT_108N, 0);
+    ui_set_color_safe(s_sys_big, COL_TEXT);
+    ui_label_set_text_safe(s_sys_big, pfmt);
+    lv_obj_clear_flag(s_sys_big, LV_OBJ_FLAG_HIDDEN);
+
+    ui_set_color_safe(s_sys_sub1, COL_MUTE);
+    ui_label_set_text_safe(s_sys_sub1, "Wpisz kod PIN w aplikacji Finboard");
+    lv_obj_clear_flag(s_sys_sub1, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_sys_sub2, LV_OBJ_FLAG_HIDDEN);
+
+    set_bottom_progress(true, COL_LINE, COL_ACCENT, s_rem_sec, s_total_sec);
+    std_chrome_set_prog_visible(false);
+    lv_obj_clear_flag(s_root, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(s_root);
+}
+
+void ui_overlay_show_wifi_setup(const char* ap_ssid) {
+    if (!s_root) ui_overlay_init();
+
+    s_mode          = OVL_WIFI_SETUP;
+    s_total_sec     = 0;
+    s_rem_sec       = 0;
+    s_running       = false;
+    s_last_tick_ms  = millis();
+    s_last_clk_min  = -1;
+    s_mal_countdown = false;
+
+    ui_set_bg_color_safe(s_root, COL_BG);
+    show_only_pane(s_pane_sys);
+
+    set_top_bar("Konfiguracja Wi-Fi", "192.168.4.1", COL_ACCENT, STD_FONT_28, 40, 22);
+
+    lv_obj_add_flag(s_sys_big, LV_OBJ_FLAG_HIDDEN);
+
+    char l1[72];
+    snprintf(l1, sizeof(l1), "1. Po\xC5\x82\xC4\x85" "cz telefon z sieci\xC4\x85: %s",
+             (ap_ssid && ap_ssid[0]) ? ap_ssid : "Finboard-Setup");
+    ui_set_color_safe(s_sys_sub1, COL_TEXT);
+    ui_label_set_text_safe(s_sys_sub1, l1);
+    lv_obj_clear_flag(s_sys_sub1, LV_OBJ_FLAG_HIDDEN);
+
+    ui_set_color_safe(s_sys_sub2, COL_MUTE);
+    ui_label_set_text_safe(s_sys_sub2, "2. Otw\xC3\xB3rz 192.168.4.1 i wybierz domowe Wi-Fi");
+    lv_obj_clear_flag(s_sys_sub2, LV_OBJ_FLAG_HIDDEN);
+
+    set_bottom_progress(false, COL_BG, COL_ACCENT, 0, 0);
+    std_chrome_set_prog_visible(false);
+    lv_obj_clear_flag(s_root, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(s_root);
+}
+
+void ui_overlay_show_ota(const char* phase_text, uint8_t pct) {
+    if (!s_root) ui_overlay_init();
+    if (pct > 100) pct = 100;
+
+    s_mode          = OVL_OTA;
+    s_total_sec     = 0;
+    s_rem_sec       = 0;
+    s_running       = false;
+    s_last_tick_ms  = millis();
+    s_last_clk_min  = -1;
+    s_mal_countdown = false;
+
+    ui_set_bg_color_safe(s_root, COL_BG);
+    show_only_pane(s_pane_sys);
+
+    set_top_bar("Aktualizacja oprogramowania", "Nie od\xC5\x82\xC4\x85" "czaj zasilania", COL_MUTE, STD_FONT_28, 40, 22);
+
+    char pbuf[12];
+    snprintf(pbuf, sizeof(pbuf), "%u%%", (unsigned)pct);
+    lv_obj_set_style_text_font(s_sys_big, STD_FONT_84N, 0);
+    ui_set_color_safe(s_sys_big, COL_TEXT);
+    ui_label_set_text_safe(s_sys_big, pbuf);
+    lv_obj_clear_flag(s_sys_big, LV_OBJ_FLAG_HIDDEN);
+
+    ui_set_color_safe(s_sys_sub1, COL_UP);
+    ui_label_set_text_safe(s_sys_sub1, (phase_text && phase_text[0]) ? phase_text : "Pobieranie...");
+    lv_obj_clear_flag(s_sys_sub1, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_sys_sub2, LV_OBJ_FLAG_HIDDEN);
+
+    set_bottom_progress(true, COL_LINE, COL_UP, pct, 100);
+    std_chrome_set_prog_visible(false);
+    lv_obj_clear_flag(s_root, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(s_root);
+}
+
 void ui_overlay_clear() {
     s_mode          = OVL_NONE;
     s_running       = false;
@@ -643,6 +788,17 @@ void ui_overlay_tick(unsigned long now_ms) {
     // Keep top-right HH:MM clock fresh even while Pomodoro is paused
     if (s_mode == OVL_POMODORO || s_mode == OVL_ALERT) {
         update_top_clock(32, 22, false);
+    } else if (s_mode == OVL_PAIRING) {
+        if (s_rem_sec == 0) {
+            ui_overlay_clear();
+        } else {
+            char mm[12], rbuf[28];
+            fmt_mmss(mm, sizeof(mm), s_rem_sec);
+            snprintf(rbuf, sizeof(rbuf), "jeszcze %s", mm);
+            ui_label_set_text_safe(s_top_right, rbuf);
+            lv_obj_align(s_top_right, LV_ALIGN_TOP_RIGHT, -40, 22);
+            set_bottom_progress(true, COL_LINE, COL_ACCENT, s_rem_sec, s_total_sec);
+        }
     } else if (s_mode == OVL_MACRO_ALERT) {
         update_top_clock(40, 22, false);
     }
@@ -670,6 +826,17 @@ void ui_overlay_tick(unsigned long now_ms) {
             lv_obj_align(s_top_right, LV_ALIGN_TOP_RIGHT, -32, 22);
             set_bottom_progress(false, COL_ACCENT_RAW, INK_DARK, s_rem_sec, s_total_sec);
         }
+    } else if (s_mode == OVL_PAIRING) {
+        if (s_rem_sec == 0) {
+            ui_overlay_clear();
+        } else {
+            char mm[12], rbuf[28];
+            fmt_mmss(mm, sizeof(mm), s_rem_sec);
+            snprintf(rbuf, sizeof(rbuf), "jeszcze %s", mm);
+            ui_label_set_text_safe(s_top_right, rbuf);
+            lv_obj_align(s_top_right, LV_ALIGN_TOP_RIGHT, -40, 22);
+            set_bottom_progress(true, COL_LINE, COL_ACCENT, s_rem_sec, s_total_sec);
+        }
     } else if (s_mode == OVL_MACRO_ALERT) {
         if (s_rem_sec == 0) {
             ui_overlay_clear();
@@ -696,8 +863,15 @@ void ui_overlay_show_night(const AssetData* wl_cache, bool preview) {
     if (now >= 1700000000) {
         struct tm t;
         localtime_r(&now, &t);
-        char clk[8], dpl[48];
-        snprintf(clk, sizeof(clk), "%02d:%02d", t.tm_hour, t.tm_min);
+        char clk[12], dpl[48];
+        const bool is12 = (g_ui_cfg.time_fmt_12h != 0);
+        if (is12) {
+            int h12 = t.tm_hour % 12;
+            if (h12 == 0) h12 = 12;
+            snprintf(clk, sizeof(clk), "%d:%02d", h12, t.tm_min);
+        } else {
+            snprintf(clk, sizeof(clk), "%02d:%02d", t.tm_hour, t.tm_min);
+        }
         std_fmt_date_pl(dpl, sizeof(dpl), t);
 
         if (lv_obj_get_style_text_font(s_night_clk, 0) != STD_FONT_168N) {
@@ -706,6 +880,16 @@ void ui_overlay_show_night(const AssetData* wl_cache, bool preview) {
             lv_obj_set_pos(s_night_clk, 44, 42);
         }
         ui_label_set_text_safe(s_night_clk, clk);
+        if (s_night_ampm) {
+            if (is12) {
+                ui_label_set_text_safe(s_night_ampm, (t.tm_hour >= 12) ? "PM" : "AM");
+                lv_obj_clear_flag(s_night_ampm, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_update_layout(s_night_clk);
+                lv_obj_align_to(s_night_ampm, s_night_clk, LV_ALIGN_OUT_RIGHT_BOTTOM, 10, -24);
+            } else {
+                lv_obj_add_flag(s_night_ampm, LV_OBJ_FLAG_HIDDEN);
+            }
+        }
         ui_label_set_text_safe(s_night_date, dpl);
     } else {
         if (lv_obj_get_style_text_font(s_night_clk, 0) != STD_FONT_64B) {
@@ -713,6 +897,7 @@ void ui_overlay_show_night(const AssetData* wl_cache, bool preview) {
             lv_obj_set_style_text_letter_space(s_night_clk, 0, 0);
             lv_obj_set_pos(s_night_clk, 44, 96);
         }
+        if (s_night_ampm) lv_obj_add_flag(s_night_ampm, LV_OBJ_FLAG_HIDDEN);
         ui_label_set_text_safe(s_night_clk, "--:--");
         ui_label_set_text_safe(s_night_date, "");
     }

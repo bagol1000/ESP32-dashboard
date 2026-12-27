@@ -87,6 +87,21 @@ static void set_v25_defaults(AppSettings& c) {
     c.news_count          = 4;
 }
 
+static void set_v27_defaults(AppSettings& c) {
+    strncpy(c.tz_iana,  "Europe/Warsaw", sizeof(c.tz_iana) - 1);
+    c.tz_iana[sizeof(c.tz_iana) - 1] = '\0';
+    strncpy(c.tz_posix, "CET-1CEST,M3.5.0,M10.5.0/3", sizeof(c.tz_posix) - 1);
+    c.tz_posix[sizeof(c.tz_posix) - 1] = '\0';
+    c.time_fmt_12h = 0;
+    c.device_name[0] = '\0';
+}
+
+void app_config_apply_tz(const AppSettings& c) {
+    const char* tz = c.tz_posix[0] ? c.tz_posix : "CET-1CEST,M3.5.0,M10.5.0/3";
+    setenv("TZ", tz, 1);
+    tzset();
+}
+
 uint16_t app_config_active_mask(const AppSettings& c) {
     return (uint16_t)c.active_mask | ((uint16_t)(c.active_mask_hi & 0x03U) << 8);
 }
@@ -276,6 +291,7 @@ static void set_defaults(AppSettings& c) {
     c.vix_jitter      = 1;
     set_v24_defaults(c);
     set_v25_defaults(c);
+    set_v27_defaults(c);
 
     static const char* const stocks[] = {"NVDA", "GOOG", "META", "AMZN", "TEM", "US100", "CDR.WA"};
     app_config_make_entry("BTC", true, c.wl[0]);
@@ -485,6 +501,12 @@ static bool validate(AppSettings& c, char* err, size_t sz) {
     if (c.news_cats == 0) c.news_cats = NEWS_CAT_GENERAL;
     if (c.news_count < 3) c.news_count = 3;
     if (c.news_count > 4) c.news_count = 4;
+    c.tz_iana[sizeof(c.tz_iana) - 1]       = '\0';
+    c.tz_posix[sizeof(c.tz_posix) - 1]     = '\0';
+    c.device_name[sizeof(c.device_name) - 1] = '\0';
+    if (!c.tz_iana[0])  strncpy(c.tz_iana,  "Europe/Warsaw", sizeof(c.tz_iana) - 1);
+    if (!c.tz_posix[0]) strncpy(c.tz_posix, "CET-1CEST,M3.5.0,M10.5.0/3", sizeof(c.tz_posix) - 1);
+    c.time_fmt_12h = c.time_fmt_12h ? 1 : 0;
     c.smart_skip_enabled = c.smart_skip_enabled ? 1 : 0;
     c.smart_skip_flags  &= SKIP_FLAGS_ALL;
     c.bm_enabled         = c.bm_enabled ? 1 : 0;
@@ -569,20 +591,24 @@ void app_config_init() {
     const size_t v24_size     = offsetof(AppSettings, active_mask_hi);
     const size_t v25_news_ofs = offsetof(AppSettings, port) + 8 * sizeof(PortfolioPos);
     const size_t v25_min_size = v25_news_ofs + 2;
+    const size_t v26_size     = offsetof(AppSettings, tz_iana);
     if (ver == FIRMWARE_NVS_VER && len == sizeof(stored) && validate(stored, NULL, 0)) {
         s_cfg = stored;
-        if (DBG) Serial.printf("[Config] Loaded: bright=%d rot=%ds interval=%s wl=%d mode=%s style=%s night=%d\n",
+        if (DBG) Serial.printf("[Config] Loaded: bright=%d rot=%ds interval=%s wl=%d mode=%s style=%s night=%d tz=%s\n",
                                s_cfg.brightness, s_cfg.rotation_sec, s_cfg.interval, s_cfg.wl_count,
                                s_cfg.light_mode ? "light" : "dark",
                                APP_UI_STYLES[s_cfg.ui_style < UI_STYLE_COUNT ? s_cfg.ui_style : 0],
-                               (int)s_cfg.night_enabled);
+                               (int)s_cfg.night_enabled, s_cfg.tz_iana);
     } else if ((ver == 20 && len >= v20_size && len <= sizeof(stored)) ||
                (ver == 21 && len >= v21_size && len <= sizeof(stored)) ||
                (ver == 22 && len >= v22_size && len <= sizeof(stored)) ||
                (ver == 23 && len >= v23_size && len <= sizeof(stored)) ||
                (ver == 24 && len >= v24_size && len <= sizeof(stored)) ||
-               (ver == 25 && len >= v25_min_size && len <= sizeof(stored))) {
-        if (ver == 25) {
+               (ver == 25 && len >= v25_min_size && len <= sizeof(stored)) ||
+               (ver == 26 && len >= v26_size && len <= sizeof(stored))) {
+        if (ver == 26) {
+            set_v27_defaults(stored);
+        } else if (ver == 25) {
             // Preserve v25 news_cats/news_count stored right after port[8], then zero new slots port[8..11]
             const uint8_t* raw = (const uint8_t*)&stored;
             const uint8_t old_news_cats  = raw[v25_news_ofs];
@@ -590,6 +616,7 @@ void app_config_init() {
             for (int i = 8; i < PORT_MAX; i++) memset(&stored.port[i], 0, sizeof(PortfolioPos));
             stored.news_cats  = old_news_cats;
             stored.news_count = old_news_count;
+            set_v27_defaults(stored);
         } else {
             if (ver == 20) stored.ui_style = UI_STYLE_STANDARD;
             if (ver <= 21) {
@@ -608,6 +635,7 @@ void app_config_init() {
                 stored.active_mask |= (uint8_t)(1U << SCR_PULSE);
             }
             set_v25_defaults(stored);
+            set_v27_defaults(stored);
         }
         if (validate(stored, NULL, 0)) {
             s_cfg = stored;
