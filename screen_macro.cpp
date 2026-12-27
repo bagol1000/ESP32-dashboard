@@ -45,8 +45,16 @@ static float vix_norm(float v) {
 
 static uint32_t vix_zone_color(int z) {
     if (z == 0) return COL_UP;
-    if (z == 1) return COL_ACCENT;
+    if (z == 1) return COL_YELLOW;
     return COL_DOWN;
+}
+
+static uint32_t fg_zone_color(int val) {
+    if (val <= 24) return COL_DOWN;
+    if (val <= 44) return COL_ORANGE;
+    if (val <= 54) return COL_YELLOW;
+    if (val <= 74) return COL_LIGHTGREEN;
+    return COL_UP;
 }
 
 static void set_vix_zones(int active_zone) {
@@ -216,11 +224,17 @@ static void update_fg(int val, int yest, int week, const char* label) {
         s_fg_arc_val = val;
     }
 
+    const uint32_t col = fg_zone_color(val);
+    lv_color_t arc_col = lv_color_hex(col);
+    if (lv_obj_get_style_arc_color(s_fg_arc, LV_PART_INDICATOR).full != arc_col.full) {
+        lv_obj_set_style_arc_color(s_fg_arc, arc_col, LV_PART_INDICATOR);
+    }
+
     char vbuf[8];
     snprintf(vbuf, sizeof(vbuf), "%d", val);
     ui_label_set_text_safe(s_fg_val, vbuf);
     ui_label_set_text_safe(s_fg_lbl, fg_label_pl(val));
-    ui_set_color_safe(s_fg_lbl, COL_ACCENT);
+    ui_set_color_safe(s_fg_lbl, col);
 
     char hbuf[40];
     hbuf[0] = '\0';

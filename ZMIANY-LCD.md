@@ -42,8 +42,8 @@ Ten dokument rejestruje każde świadome odstępstwo firmware'u stylu **Standard
 Wszystkie 9 ekranów używają pełnej szerokości `820 × 306` (`y = 0..305`) nad `5 px` paskiem postępu (`y = 306..310`) i czarnym pasem `y = 311..319`, bez starego paska nagłówka i kropek.
 
 1. **Macro (`screen_macro.cpp`):**
-   - **VIX:** firmware nie pobiera 40-punktowej serii historycznej VIX — zamiast sztucznego wykresu liniowego wyświetlany jest uczciwy 3-strefowy pasek reżimu (`Spokojnie < 20` / `Nerwowo 20–30` / `Panika ≥ 30`) ze znacznikiem pozycji (z nieliniową skalą `vixScalePos()` z `ui_math.h`).
-   - **Crypto Fear & Greed:** firmware udostępnia `value`, `yesterday` i `week_ago` (bez 7 pojedynczych słupków dziennych) — zamiast 7 sztucznych słupków z `Lcd.dc.html` w dolnej linii wyświetlana jest etykieta `Wczoraj X · 7D Y`.
+   - **VIX:** firmware nie pobiera 40-punktowej serii historycznej VIX — zamiast sztucznego wykresu liniowego wyświetlany jest uczciwy 3-strefowy pasek reżimu (`Spokojnie < 20` `COL_UP` / `Nerwowo 20–30` `COL_YELLOW` / `Panika ≥ 30` `COL_DOWN`) ze znacznikiem pozycji (z nieliniową skalą `vixScalePos()` z `ui_math.h`).
+   - **Crypto Fear & Greed:** łuk i etykieta używają 5-stopniowej skali kolorów (`0–24` `COL_DOWN`, `25–44` `COL_ORANGE`, `45–54` `COL_YELLOW`, `55–74` `COL_LIGHTGREEN`, `75–100` `COL_UP`) zamiast jednego koloru `accent`; firmware udostępnia `value`, `yesterday` i `week_ago` (bez 7 pojedynczych słupków dziennych), więc w dolnej linii wyświetlana jest etykieta `Wczoraj X · 7D Y`.
    - Rozmiar VIX to `108 px` (zamiast `104 px`), etykiety nagłówków `28 px` (zamiast `26 px`), łuk F&G `260×260` (pełny półokrąg 180°–360° ze skonsolidowanym fontem `84 px`).
 2. **Kalendarz (`screen_calendar.cpp`):**
    - 4 wiersze po `74 px` w `y = 6..302`; prognozy z API są normalizowane na polski zapis (przecinek dziesiętny i uniksowy minus `−`).
@@ -52,15 +52,15 @@ Wszystkie 9 ekranów używają pełnej szerokości `820 × 306` (`y = 0..305`) n
 3. **Movers (`screen_movers.cpp`):**
    - Zachowano Top 3 zyskujące / Top 3 tracące z bieżącego bufora NASDAQ (`src >= 3`), bez przełącznika liczby wierszy i bez sztucznego paska gdy brak danych.
    - Etykieta `^NDX` (`screen_movers_set_index()`) pozostaje no-op (brak w `Lcd.dc.html`).
-   - Wiersze używają `36 px Bold` (symbol i `%`) oraz `24 px` (cena `$`, wyrównana do linii bazowej).
+   - Wiersze używają `36 px Bold` (symbol i `%`, z automatycznym zmniejszeniem dla długich tickerów i zmian `≥ 10%`) oraz `24 px` / `20 px` (cena `$` z **dwoma miejscami po przecinku**, np. `$182,40`, wyrównana do linii bazowej).
 4. **Heatmapa (`screen_heatmap.cpp`):**
    - Domyślny układ 8×4 dla 28 spółek NASDAQ (4 szerokie kafelki `span 2` na indeksach `0, 1, 26, 27` z fontami `36B`/`28`, 24 kafelki `1×1` z fontami `24`/`20N`), z kolorami liczonymi w `std_oklab_mix()` na bazie `COL_HEAT_BASE` i `COL_UP_RAW`/`COL_DOWN_RAW`.
    - Podczas częściowego ładowania (`< 28` spółek) wyświetlane są jednorodne siatki pośrednie (`3×2`, `4×3`, `5×4`, `7×4`), żeby ekran nie był pusty przed pełnym pobraniem.
    - Widok grupowania sektorowego (`isHeatG` z `Lcd.dc.html`) pominięty — firmware nie ma ustawienia ani mapy sektorów dla Heatmapy.
    - Renderowanie odbywa się jednym własnym callbackiem `LV_EVENT_DRAW_MAIN` (zero osobnych obiektów LVGL na 28 kafelków — niższy RAM i szybszy rysunek).
 5. **Świece (`screen_chart.cpp`, `widget_candles.cpp`):**
-   - Lewy obszar `600 × 306`: 3 poziome linie siatki `2 px` na `y = 66, 134, 202`, świece w `y = 18..224`, wolumen u dołu do `y = 302` w nieprzezroczystym `COL_VOL_BAR` (pre-miks `40% COL_MUTE` na `COL_BG`), linie `EMA 9` (`COL_ACCENT`) i `EMA 20` (`COL_MUTE`) grubości `3 px` (zamiast `4 px` dla większej przejrzystości).
-   - Prawy panel `218 × 306` (`x = 602..819`): dynamiczny dobór fontu ceny (`54` / `44` / `36 px`), żeby długie ceny (np. `97 420` lub `0,0042`) nigdy nie wychodziły poza panel; dolna linia `RSI 64 · 5m` (z bieżącym interwałem z ustawień).
+   - Lewy obszar `600 × 306`: poza czystymi świecami i liniami `EMA 9` / `EMA 20` (`3 px`) przywrócono użyteczne elementy wykresu w nowym stylu Standard: prawą oś cen z poziomami `nice_step` (`STD_FONT_20N`), przerywaną linię i metkę bieżącej ceny, znaczniki szczytu/dołka `H` / `L` (`STD_FONT_24`), dolną oś czasu (`HH:MM` lub `DD.MM`, `STD_FONT_24`) oraz słupki wolumenu kolorowane zgodnie ze świecami (pre-miks `40% COL_UP` / `40% COL_DOWN` na `COL_BG`).
+   - Prawy panel `218 × 306` (`x = 602..819`): dynamiczny dobór fontu ceny (`54` / `44` / `36 px`), pasek zakresu `Low–High` z wartościami granicznymi (`STD_FONT_20N`), legenda `EMA`, `RSI 64 · 15m` (z sygnalizacją `≥ 70` / `≤ 30`) oraz dolne paski pozycji aktywnego tickera na Watchliście.
 6. **Global Pulse (`screen_pulse.cpp`):**
    - Stała płaska siatka `3×2` (jak w `Lcd.dc.html`, bez trybu kart).
    - Firmware pobiera wyłącznie bieżące notowania slotów Pulse (brak 40-punktowej serii historycznej) — zamiast zmyślonej linii sparkline dolna strefa kafelka pokazuje polską etykietę kategorii z `PulseMeta` (`INDEKS` / `SUROWIEC` / `WALUTA` / `OBLIGACJE`).

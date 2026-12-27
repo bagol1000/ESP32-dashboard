@@ -26,10 +26,11 @@ static const lv_coord_t COL_DIV_H  = 224;   // 68..291
 static const lv_coord_t ROW_Y0     = 76;
 static const lv_coord_t ROW_STEP   = 74;    // 76, 150, 224
 
-static const lv_coord_t SYM_W      = 132;   // col_x .. col_x + 132 (fits CMCSA/GOOGL cleanly)
-static const lv_coord_t PRICE_W    = 72;    // right-aligned at col_x + 204
-static const lv_coord_t PCT_X_OFS  = 206;   // col_x + 206 .. col_x + 356
-static const lv_coord_t PCT_W      = 150;
+static const lv_coord_t SYM_W      = 108;   // col_x .. col_x + 108 (steps to 32/28 px for wide 5-char tickers)
+static const lv_coord_t PRICE_X    = 110;
+static const lv_coord_t PRICE_W    = 94;    // right-aligned at col_x + 204 (fits $452,10 in 24 px, $1 234,56 in 20 px)
+static const lv_coord_t PCT_X_OFS  = 208;   // col_x + 208 .. col_x + 356
+static const lv_coord_t PCT_W      = 148;
 
 struct MoverRow {
     lv_obj_t* sym;
@@ -76,7 +77,7 @@ static void create_column(lv_obj_t* parent, lv_coord_t col_x, int first_row) {
         lv_label_set_long_mode(row.sym, LV_LABEL_LONG_CLIP);
 
         row.price = std_label(parent, "", COL_MUTE, STD_FONT_24);
-        lv_obj_set_pos(row.price, col_x + SYM_W, row_y + price_y_ofs);
+        lv_obj_set_pos(row.price, col_x + PRICE_X, row_y + price_y_ofs);
         lv_obj_set_width(row.price, PRICE_W);
         lv_label_set_long_mode(row.price, LV_LABEL_LONG_CLIP);
         lv_obj_set_style_text_align(row.price, LV_TEXT_ALIGN_RIGHT, 0);
@@ -185,14 +186,24 @@ static void update_row(MoverRow& r, const AssetData* a) {
         return;
     }
 
+    const size_t slen = strlen(a->symbol);
+    const lv_font_t* sf = STD_FONT_36B;
+    if (lv_txt_get_width(a->symbol, (uint32_t)slen, STD_FONT_36B, 0, LV_TEXT_FLAG_NONE) > SYM_W) {
+        sf = (lv_txt_get_width(a->symbol, (uint32_t)slen, STD_FONT_32, 0, LV_TEXT_FLAG_NONE) <= SYM_W)
+             ? STD_FONT_32 : STD_FONT_28;
+    }
+    if (lv_obj_get_style_text_font(r.sym, 0) != sf) lv_obj_set_style_text_font(r.sym, sf, 0);
     ui_label_set_text_safe(r.sym, a->symbol);
 
-    char pbuf[20];
+    char pbuf[24];
     if (a->price > 0.0f && isfinite(a->price)) {
-        std_fmt_usd(pbuf, sizeof(pbuf), a->price, false, 0);
+        std_fmt_usd(pbuf, sizeof(pbuf), a->price, false, 2);
     } else {
         pbuf[0] = '\0';
     }
+    const lv_font_t* pf = (pbuf[0] && lv_txt_get_width(pbuf, (uint32_t)strlen(pbuf), STD_FONT_24, 0, LV_TEXT_FLAG_NONE) > PRICE_W)
+                          ? STD_FONT_20N : STD_FONT_24;
+    if (lv_obj_get_style_text_font(r.price, 0) != pf) lv_obj_set_style_text_font(r.price, pf, 0);
     ui_label_set_text_safe(r.price, pbuf);
 
     char cbuf[16];
