@@ -35,3 +35,41 @@ Ten dokument rejestruje każde świadome odstępstwo firmware'u stylu **Standard
 3. **Błysk ceny (zachowana funkcja firmware):** przy zmianie ceny na żywo liczba ceny podświetla się na `900 ms` w kolorze `up`/`down`.
 4. **Brak kropek sesji i waluty na kafelku:** zgodnie z `Lcd.dc.html`, a funkcja `screen_watchlist_update_markets()` pozostawiona dla zgodności interfejsu.
 
+---
+
+## 3. Pozostałe ekrany rotacji (Etap 4)
+
+Wszystkie 9 ekranów używają pełnej szerokości `820 × 306` (`y = 0..305`) nad `5 px` paskiem postępu (`y = 306..310`) i czarnym pasem `y = 311..319`, bez starego paska nagłówka i kropek.
+
+1. **Macro (`screen_macro.cpp`):**
+   - **VIX:** firmware nie pobiera 40-punktowej serii historycznej VIX — zamiast sztucznego wykresu liniowego wyświetlany jest uczciwy 3-strefowy pasek reżimu (`Spokojnie < 20` / `Nerwowo 20–30` / `Panika ≥ 30`) ze znacznikiem pozycji (z nieliniową skalą `vixScalePos()` z `ui_math.h`).
+   - **Crypto Fear & Greed:** firmware udostępnia `value`, `yesterday` i `week_ago` (bez 7 pojedynczych słupków dziennych) — zamiast 7 sztucznych słupków z `Lcd.dc.html` w dolnej linii wyświetlana jest etykieta `Wczoraj X · 7D Y`.
+   - Rozmiar VIX to `108 px` (zamiast `104 px`), etykiety nagłówków `24 px` (zamiast `26 px`), łuk F&G `260×260` (pełny półokrąg 180°–360° ze skonsolidowanym fontem `84 px`).
+2. **Kalendarz (`screen_calendar.cpp`):**
+   - 4 wiersze po `74 px` w `y = 6..302`; prognozy z API są normalizowane na polski zapis (przecinek dziesiętny i uniksowy minus `−`).
+   - Przy aktywnym alercie makro (cały wiersz w kolorze `#D8200F`, tekst `#FFFFFF`): nieaktywny kwadracik impact używa pre-miksowanego nieprzezroczystego `#E8796F` (zamiast `rgba(255,255,255,0.4)`), a dzielniki bezpośrednio nad i pod wierszem alertu są chowane.
+   - Zachowano istniejącą logikę okna przesuwnego (1 minione + 3 nadchodzące), tryb tygodnia (fallback `Pn 14:30`) i komunikaty pustego stanu z aktualną sesją US po polsku.
+3. **Movers (`screen_movers.cpp`):**
+   - Zachowano Top 3 zyskujące / Top 3 tracące z bieżącego bufora NASDAQ (`src >= 3`), bez przełącznika liczby wierszy i bez sztucznego paska gdy brak danych.
+   - Etykieta `^NDX` (`screen_movers_update_index()`) pozostaje no-op (brak w `Lcd.dc.html`).
+   - Wiersze używają `36 px Bold` (symbol i `%`) oraz `24 px` (cena `$`, wyrównana do linii bazowej).
+4. **Heatmapa (`screen_heatmap.cpp`):**
+   - Domyślny układ 8×4 dla 28 spółek NASDAQ (4 szerokie kafelki `span 2` na indeksach `0, 1, 26, 27` z fontami `36B`/`28`, 24 kafelki `1×1` z fontami `24`/`20N`), z kolorami liczonymi w `std_oklab_mix()` na bazie `COL_HEAT_BASE` i `COL_UP_RAW`/`COL_DOWN_RAW`.
+   - Podczas częściowego ładowania (`< 28` spółek) wyświetlane są jednorodne siatki pośrednie (`3×2`, `4×3`, `5×4`, `7×4`), żeby ekran nie był pusty przed pełnym pobraniem.
+   - Widok grupowania sektorowego (`isHeatG` z `Lcd.dc.html`) pominięty — firmware nie ma ustawienia ani mapy sektorów dla Heatmapy.
+   - Renderowanie odbywa się jednym własnym callbackiem `LV_EVENT_DRAW_MAIN` (zero osobnych obiektów LVGL na 28 kafelków — niższy RAM i szybszy rysunek).
+5. **Świece (`screen_chart.cpp`, `widget_candles.cpp`):**
+   - Lewy obszar `600 × 306`: 3 poziome linie siatki `2 px` na `y = 66, 134, 202`, świece w `y = 18..224`, wolumen u dołu do `y = 302` w nieprzezroczystym `COL_VOL_BAR` (pre-miks `40% COL_MUTE` na `COL_BG`), linie `EMA 9` (`COL_ACCENT`) i `EMA 20` (`COL_MUTE`) grubości `3 px` (zamiast `4 px` dla większej przejrzystości).
+   - Prawy panel `218 × 306` (`x = 602..819`): dynamiczny dobór fontu ceny (`54` / `44` / `36 px`), żeby długie ceny (np. `97 420` lub `0,0042`) nigdy nie wychodziły poza panel; dolna linia `RSI 64 · 5m` (z bieżącym interwałem z ustawień).
+6. **Global Pulse (`screen_pulse.cpp`):**
+   - Stała płaska siatka `3×2` (jak w `Lcd.dc.html`, bez trybu kart).
+   - Firmware pobiera wyłącznie bieżące notowania slotów Pulse (brak 40-punktowej serii historycznej) — zamiast zmyślonej linii sparkline dolna strefa kafelka pokazuje polską etykietę kategorii z `PulseMeta` (`INDEKS` / `SUROWIEC` / `WALUTA` / `OBLIGACJE`).
+7. **Earnings (`screen_earnings.cpp`):**
+   - Do 5 wierszy w `306 px` (`32 px` SemiBold), polskie dni względne (`dziś` / `jutro` w `COL_ACCENT`, `za N dni`), sesja (`BMO`/`AMC`), formaty EPS i REV po polsku oraz polski stan pusty (`Bez raportów przez N dni`).
+8. **Portfel (`screen_portfolio.cpp`):**
+   - Lewa kolumna `330 px` (`Portfel`, łączna wartość `$`, łączny P/L `$` i `%`, dolna linia `Dziś +$...`), prawa kolumna `438 px` obsługuje do **8 pozycji** (zgodnie z limitem firmware) z adaptacyjną wysokością wiersza i fontem (`1–4` poz.: `32 px` / `72 px`; `5–6` poz.: `28 px` / `49 px`; `7–8` poz.: `24 px` / `36 px`).
+   - Zachowano istniejącą matematykę i sortowanie firmware'u (bez zmyślania przeliczeń FX).
+9. **News (`screen_news.cpp`):**
+   - 3 lub 4 wiersze (`32 px` lub `28 px`), po lewej polski czas (`4 min`, `1 h`, `teraz`) w `COL_ACCENT`, po prawej nagłówek zawijany do 2 linii (`LV_LABEL_LONG_DOT`, zwężony odstęp między liniami `text_line_space = -5/-3`, żeby 4 wiersze po 2 linie pewnie mieściły się w `306 px`).
+
+

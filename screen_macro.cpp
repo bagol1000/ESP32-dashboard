@@ -1,388 +1,237 @@
 #include <Arduino.h>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <cmath>
 #include "screen_macro.h"
 #include "ui_common.h"
+#include "ui_std.h"
 
-// Left half: VIX value + level/change pills + piecewise-linear 3-zone bar.
-// Right half: Crypto Fear & Greed half-gauge with active-zone highlighting + history row.
-static const lv_coord_t HALF   = SCREEN_WIDTH / 2;   // 410
-static const lv_coord_t PX     = 26;
-static const lv_coord_t BAR_X  = PX;
-static const lv_coord_t BAR_Y  = 180;
-static const lv_coord_t BAR_W  = HALF - 2 * PX;      // 358
-static const lv_coord_t BAR_H  = 10;
-static const float      VIX_MAX = 60.0f;
+// Redesigned Standard Macro (finboard-handoff/prototyp/Lcd.dc.html):
+// Full-bleed 820 x 306 canvas split into two equal 410 px columns by a 2 px vertical divider.
+// Left:  VIX value, Polish regime + daily % change, honest 3-zone scale bar + marker.
+// Right: Crypto Fear & Greed semi-circular lv_arc gauge + centered score/regime + real history.
+
+static const lv_coord_t COL_W     = 409;   // left 0..408, 2 px divider 409..410, right 411..819
+static const lv_coord_t BAR_X     = 32;
+static const lv_coord_t BAR_Y     = 242;
+static const lv_coord_t BAR_W     = 344;   // 3 segments x 112 px + 2 gaps x 4 px = 344 px
+static const lv_coord_t BAR_H     = 12;
+static const lv_coord_t SEG_W     = 112;
+static const lv_coord_t SEG_GAP   = 4;
+static const lv_coord_t MARKER_W  = 4;
+static const lv_coord_t MARKER_H  = 24;
+static const float      VIX_MAX   = 60.0f;
 
 static lv_obj_t* s_vix_val      = NULL;
-static UiPill    s_vix_lvl_pill = {NULL, NULL};
-static UiPill    s_vix_chg_pill = {NULL, NULL};
+static lv_obj_t* s_vix_regime   = NULL;
 static lv_obj_t* s_vix_zones[3] = {NULL, NULL, NULL};
 static lv_obj_t* s_vix_marker   = NULL;
 
-static bool       s_vix_valid    = false;
-static lv_coord_t s_vix_target_x = BAR_X;
-
-static lv_obj_t*             s_fg_meter  = NULL;
-static lv_meter_indicator_t* s_fg_arcs[5] = {NULL, NULL, NULL, NULL, NULL};
-static lv_meter_indicator_t* s_fg_needle = NULL;
-static lv_obj_t*             s_fg_val    = NULL;
-static UiPill                s_fg_pill   = {NULL, NULL};
-static lv_obj_t*             s_fg_hist   = NULL;
-
-static bool s_fg_valid   = false;
-static int  s_fg_val_cur = 0;
+static lv_obj_t* s_fg_arc       = NULL;
+static lv_obj_t* s_fg_val       = NULL;
+static lv_obj_t* s_fg_lbl       = NULL;
+static lv_obj_t* s_fg_hist      = NULL;
+static int       s_fg_arc_val   = -1;
 
 // Piecewise-linear mapping across three equal visual thirds:
 // [0..20] -> [0..1/3], [20..30] -> [1/3..2/3], [30..60] -> [2/3..1]
-static lv_coord_t vix_x(float v) {
-    if (v < 0.0f)    v = 0.0f;
-    if (v > VIX_MAX) v = VIX_MAX;
-    float t;
-    if (v <= 20.0f)      t = (v / 20.0f) * (1.0f / 3.0f);
-    else if (v <= 30.0f) t = (1.0f / 3.0f) + ((v - 20.0f) / 10.0f) * (1.0f / 3.0f);
-    else                 t = (2.0f / 3.0f) + ((v - 30.0f) / 30.0f) * (1.0f / 3.0f);
-    return BAR_X + (lv_coord_t)(t * BAR_W + 0.5f);
+static float vix_norm(float v) {
+    if (v <= 0.0f)   return 0.0f;
+    if (v >= VIX_MAX) return 1.0f;
+    if (v <= 20.0f)  return (v / 20.0f) * (1.0f / 3.0f);
+    if (v <= 30.0f)  return (1.0f / 3.0f) + ((v - 20.0f) / 10.0f) * (1.0f / 3.0f);
+    return (2.0f / 3.0f) + ((v - 30.0f) / 30.0f) * (1.0f / 3.0f);
 }
 
 static uint32_t vix_zone_color(int z) {
     if (z == 0) return COL_UP;
-    if (z == 1) return COL_YELLOW;
+    if (z == 1) return COL_ACCENT;
     return COL_DOWN;
 }
 
-static uint32_t fg_zone_color(int z) {
-    switch (z) {
-        case 0:  return COL_DOWN;
-        case 1:  return COL_ORANGE;
-        case 2:  return COL_YELLOW;
-        case 3:  return COL_LIGHTGREEN;
-        default: return COL_UP;
-    }
-}
-
-static uint32_t fg_zone_pill_bg(int z) {
-    switch (z) {
-        case 0:  return COL_DOWN_BG;
-        case 1:  return COL_ORANGE_BG;
-        case 2:  return COL_WARN_BG;
-        default: return COL_UP_BG;
-    }
-}
-
-static void set_vix_zone_highlight(int active_zone) {
-    const lv_color_t bg = lv_color_hex(COL_BG);
+static void set_vix_zones(int active_zone) {
     for (int i = 0; i < 3; i++) {
         if (!s_vix_zones[i]) continue;
-        lv_color_t full = lv_color_hex(vix_zone_color(i));
-        lv_color_t col  = (i == active_zone) ? full : lv_color_mix(full, bg, LV_OPA_30);
-        if (lv_obj_get_style_bg_color(s_vix_zones[i], 0).full != col.full) {
-            lv_obj_set_style_bg_color(s_vix_zones[i], col, 0);
-        }
+        const uint32_t base = vix_zone_color(i);
+        const uint32_t col  = (i == active_zone) ? base : std_mix_rgb(base, COL_BG, 30);
+        ui_set_bg_color_safe(s_vix_zones[i], col);
     }
 }
 
-static void set_fg_arc_highlight(int active_zone) {
-    if (!s_fg_meter) return;
-    const lv_color_t bg = lv_color_hex(COL_BG);
-    bool changed = false;
-    for (int i = 0; i < 5; i++) {
-        if (!s_fg_arcs[i]) continue;
-        lv_color_t full = lv_color_hex(fg_zone_color(i));
-        lv_color_t col  = (i == active_zone) ? full : lv_color_mix(full, bg, LV_OPA_30);
-        if (s_fg_arcs[i]->type_data.arc.color.full != col.full) {
-            s_fg_arcs[i]->type_data.arc.color = col;
-            changed = true;
-        }
-    }
-    if (changed) lv_obj_invalidate(s_fg_meter);
-}
-
-static void vix_marker_anim_cb(void* var, int32_t v) {
-    lv_obj_set_x((lv_obj_t*)var, (lv_coord_t)v);
-}
-
-static void fg_needle_anim_cb(void* var, int32_t v) {
-    if (s_fg_meter) lv_meter_set_indicator_value(s_fg_meter, (lv_meter_indicator_t*)var, v);
-}
-
-static void animate_vix_marker(lv_coord_t from_x, lv_coord_t to_x) {
-    if (!s_vix_marker) return;
-    lv_anim_del(s_vix_marker, vix_marker_anim_cb);
-    if (from_x == to_x) {
-        lv_obj_set_x(s_vix_marker, to_x);
-        return;
-    }
-    lv_anim_t a;
-    lv_anim_init(&a);
-    lv_anim_set_var(&a, s_vix_marker);
-    lv_anim_set_exec_cb(&a, vix_marker_anim_cb);
-    lv_anim_set_values(&a, from_x, to_x);
-    lv_anim_set_time(&a, 350);
-    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
-    lv_anim_start(&a);
-}
-
-static void animate_fg_needle(int from_val, int to_val) {
-    if (!s_fg_meter || !s_fg_needle) return;
-    lv_anim_del(s_fg_needle, fg_needle_anim_cb);
-    if (from_val == to_val) {
-        lv_meter_set_indicator_value(s_fg_meter, s_fg_needle, to_val);
-        return;
-    }
-    lv_anim_t a;
-    lv_anim_init(&a);
-    lv_anim_set_var(&a, s_fg_needle);
-    lv_anim_set_exec_cb(&a, fg_needle_anim_cb);
-    lv_anim_set_values(&a, from_val, to_val);
-    lv_anim_set_time(&a, 400);
-    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
-    lv_anim_start(&a);
-}
-
-static lv_obj_t* make_vix_zone(lv_obj_t* p, float from, float to, uint32_t col) {
-    lv_coord_t x1 = vix_x(from) + (from > 0.0f ? 2 : 0);
-    lv_coord_t x2 = vix_x(to)   - (to < VIX_MAX ? 2 : 0);
-    lv_obj_t* r = ui_panel(p, x1, BAR_Y, x2 - x1, BAR_H);
-    lv_color_t dimmed = lv_color_mix(lv_color_hex(col), lv_color_hex(COL_BG), LV_OPA_30);
-    lv_obj_set_style_bg_color(r, dimmed, 0);
-    lv_obj_set_style_bg_opa(r, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(r, 3, 0);
-    return r;
-}
-
-static void make_scale_label(lv_obj_t* p, const char* text, float v, bool right_align) {
-    lv_obj_t* l = ui_label(p, text, COL_LABEL, FONT_LABEL);
-    lv_obj_update_layout(l);
-    lv_coord_t w = lv_obj_get_width(l);
-    lv_coord_t x;
-    if (right_align)     x = vix_x(v) - w;
-    else if (v > 0.0f)   x = vix_x(v) - w / 2;
-    else                 x = vix_x(v);
-    lv_obj_set_pos(l, x, BAR_Y + 20);
-}
-
-static void fmt_signed_delta(char* buf, size_t sz, int d) {
-    if (d > 0)      snprintf(buf, sz, "+%d", d);
-    else if (d < 0) snprintf(buf, sz, "%d", d);
-    else            snprintf(buf, sz, "0");
+static const char* fg_label_pl(int val) {
+    if (val <= 24) return "Ekstremalny strach";
+    if (val <= 44) return "Strach";
+    if (val <= 54) return "Neutralnie";
+    if (val <= 74) return "Chciwo\xC5\x9B\xC4\x87";
+    return "Ekstremalna chciwo\xC5\x9B\xC4\x87";
 }
 
 lv_obj_t* screen_macro_create() {
-    lv_obj_t* scr;
-    lv_obj_t* cont = ui_screen_create(&scr);
+    lv_obj_t* scr = NULL;
+    lv_obj_t* safe = std_screen_create(&scr, COL_BG);
+    std_screen_mark_fullbleed(SCR_MACRO, true);
 
-    // ---- Left half: VIX (x = 0..410) ----
-    lv_obj_t* t = ui_caps_label(cont, "VIX \xC2\xB7 S&P 500 VOLATILITY", COL_LABEL);
-    lv_obj_set_pos(t, PX, 16);
+    // ---- Left Column: VIX (x = 0..408, y = 0..305) ----
+    lv_obj_t* left = std_box(safe, 0, 0, COL_W, STD_CONTENT_H, COL_BG, 0);
 
-    s_vix_val = ui_label(cont, "--", COL_TEXT, &font_light_64);
-    lv_obj_set_pos(s_vix_val, PX, 44);
+    lv_obj_t* vix_title = std_label(left, "VIX", COL_MUTE, STD_FONT_28);
+    lv_obj_set_pos(vix_title, 32, 24);
 
-    // Flex row for level badge pill + daily change pill
-    lv_obj_t* pills = ui_panel(cont, PX, 118, BAR_W, 28);
-    lv_obj_add_flag(pills, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
-    lv_obj_set_flex_flow(pills, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(pills, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(pills, 10, 0);
+    s_vix_val = std_label(left, STD_EMDASH, COL_TEXT, STD_FONT_108N);
+    lv_obj_set_pos(s_vix_val, 32, 60);
 
-    s_vix_lvl_pill = ui_pill_create(pills, "No data", COL_DIM, COL_SURFACE_HI, &font_med_16, 10, 3);
-    s_vix_chg_pill = ui_pill_create(pills, "", COL_DIM, COL_SURFACE_HI, &font_med_16, 10, 3);
-    lv_obj_add_flag(s_vix_chg_pill.box, LV_OBJ_FLAG_HIDDEN);
+    s_vix_regime = std_label(left, "Brak danych", COL_MUTE, STD_FONT_28);
+    lv_obj_set_width(s_vix_regime, COL_W - 64);
+    lv_label_set_long_mode(s_vix_regime, LV_LABEL_LONG_CLIP);
+    lv_obj_set_pos(s_vix_regime, 32, 180);
 
-    s_vix_zones[0] = make_vix_zone(cont, 0.0f, 20.0f, COL_UP);
-    s_vix_zones[1] = make_vix_zone(cont, 20.0f, 30.0f, COL_YELLOW);
-    s_vix_zones[2] = make_vix_zone(cont, 30.0f, VIX_MAX, COL_DOWN);
-    make_scale_label(cont, "0",   0.0f, false);
-    make_scale_label(cont, "20", 20.0f, false);
-    make_scale_label(cont, "30", 30.0f, false);
-    make_scale_label(cont, "60+", VIX_MAX, true);
+    // 3 solid segments (0..20, 20..30, 30..60+) + crisp 4 x 24 marker
+    for (int i = 0; i < 3; i++) {
+        const lv_coord_t sx = BAR_X + i * (SEG_W + SEG_GAP);
+        const uint32_t dim_col = std_mix_rgb(vix_zone_color(i), COL_BG, 30);
+        s_vix_zones[i] = std_box(left, sx, BAR_Y, SEG_W, BAR_H, dim_col, 3);
+    }
 
-    s_vix_marker = ui_panel(cont, BAR_X, BAR_Y - 6, 4, 22);
-    lv_obj_set_style_bg_color(s_vix_marker, lv_color_hex(COL_WHITE), 0);
-    lv_obj_set_style_bg_opa(s_vix_marker, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(s_vix_marker, 2, 0);
+    s_vix_marker = std_box(left, BAR_X, BAR_Y - (MARKER_H - BAR_H) / 2,
+                           MARKER_W, MARKER_H, COL_TEXT, 2);
     lv_obj_add_flag(s_vix_marker, LV_OBJ_FLAG_HIDDEN);
 
-    ui_vline(cont, HALF, 14, CONTENT_H - 28, COL_DIV);
+    // ---- Center 2 px vertical divider (x = 409..410) ----
+    std_vline(safe, COL_W, 0, STD_CONTENT_H, COL_LINE);
 
-    // ---- Right half: Fear & Greed (x = 410..820) ----
-    t = ui_caps_label(cont, "FEAR & GREED \xC2\xB7 CRYPTO", COL_LABEL);
-    lv_obj_set_pos(t, HALF + PX, 16);
+    // ---- Right Column: Crypto Fear & Greed (x = 411..819, y = 0..305) ----
+    lv_obj_t* right = std_box(safe, COL_W + HAIRLINE_H, 0, COL_W, STD_CONTENT_H, COL_BG, 0);
 
-    const lv_coord_t cx = HALF + HALF / 2;   // 615
-    const lv_coord_t cy = 142;
-    const lv_coord_t r  = 98;                // top at y = 44, box ends at y = 240 < 276
-    s_fg_meter = lv_meter_create(cont);
-    lv_obj_remove_style_all(s_fg_meter);
-    lv_obj_set_size(s_fg_meter, 2 * r, 2 * r);
-    lv_obj_set_pos(s_fg_meter, cx - r, cy - r);
-    lv_obj_clear_flag(s_fg_meter, LV_OBJ_FLAG_CLICKABLE);
-    // Needle pivot dot
-    lv_obj_set_style_size(s_fg_meter, 10, LV_PART_INDICATOR);
-    lv_obj_set_style_radius(s_fg_meter, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(s_fg_meter, lv_color_hex(COL_WHITE), LV_PART_INDICATOR);
-    lv_obj_set_style_bg_opa(s_fg_meter, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_obj_t* fg_title = std_label(right, "Crypto Fear & Greed", COL_MUTE, STD_FONT_28);
+    lv_obj_set_pos(fg_title, 29, 24);   // global x = 440, y = 24
 
-    lv_meter_scale_t* sc = lv_meter_add_scale(s_fg_meter);
-    lv_meter_set_scale_ticks(s_fg_meter, sc, 0, 0, 0, lv_color_hex(COL_BG));
-    lv_meter_set_scale_range(s_fg_meter, sc, 0, 100, 180, 180);
+    // Semi-circular 260 x 260 arc gauge centered horizontally in right column (global x = 485, y = 68)
+    s_fg_arc = lv_arc_create(right);
+    lv_obj_remove_style_all(s_fg_arc);
+    lv_obj_set_pos(s_fg_arc, 74, 68);
+    lv_obj_set_size(s_fg_arc, 260, 260);
+    lv_obj_clear_flag(s_fg_arc, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_arc_set_bg_angles(s_fg_arc, 180, 360);
+    lv_arc_set_range(s_fg_arc, 0, 100);
+    lv_arc_set_value(s_fg_arc, 0);
 
-    static const int arc_ranges[5][2] = {
-        {0, 24}, {26, 44}, {46, 54}, {56, 74}, {76, 100}
-    };
-    const lv_color_t bg = lv_color_hex(COL_BG);
-    for (int i = 0; i < 5; i++) {
-        lv_color_t dimmed = lv_color_mix(lv_color_hex(fg_zone_color(i)), bg, LV_OPA_30);
-        s_fg_arcs[i] = lv_meter_add_arc(s_fg_meter, sc, 11, dimmed, 0);
-        lv_meter_set_indicator_start_value(s_fg_meter, s_fg_arcs[i], arc_ranges[i][0]);
-        lv_meter_set_indicator_end_value(s_fg_meter, s_fg_arcs[i], arc_ranges[i][1]);
-    }
-    s_fg_needle = lv_meter_add_needle_line(s_fg_meter, sc, 3, lv_color_hex(COL_WHITE), -20);
-    lv_meter_set_indicator_value(s_fg_meter, s_fg_needle, 0);
-    lv_obj_add_flag(s_fg_meter, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_style_arc_width(s_fg_arc, 22, LV_PART_MAIN);
+    lv_obj_set_style_arc_color(s_fg_arc, lv_color_hex(COL_LINE), LV_PART_MAIN);
+    lv_obj_set_style_arc_opa(s_fg_arc, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_arc_rounded(s_fg_arc, false, LV_PART_MAIN);
 
-    s_fg_val = ui_label(cont, "--", COL_TEXT, &font_light_44);
-    lv_obj_set_width(s_fg_val, HALF);
+    lv_obj_set_style_arc_width(s_fg_arc, 22, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(s_fg_arc, lv_color_hex(COL_ACCENT), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_opa(s_fg_arc, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_rounded(s_fg_arc, false, LV_PART_INDICATOR);
+
+    lv_obj_set_style_opa(s_fg_arc, LV_OPA_TRANSP, LV_PART_KNOB);
+    lv_obj_set_style_pad_all(s_fg_arc, 0, LV_PART_KNOB);
+    s_fg_arc_val = 0;
+
+    // Score centered inside the arch; Polish classification cleanly below the arch ends (y = 198)
+    s_fg_val = std_label(right, STD_EMDASH, COL_TEXT, STD_FONT_84N);
+    lv_obj_set_width(s_fg_val, COL_W);
     lv_obj_set_style_text_align(s_fg_val, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_pos(s_fg_val, HALF, 154);
+    lv_obj_set_pos(s_fg_val, 0, 118);
 
-    // Centered wrapper for the classification pill so width changes stay perfectly centered
-    lv_obj_t* fg_pill_wrap = ui_panel(cont, HALF, 202, HALF, 26);
-    lv_obj_add_flag(fg_pill_wrap, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
-    lv_obj_set_flex_flow(fg_pill_wrap, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(fg_pill_wrap, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    s_fg_pill = ui_pill_create(fg_pill_wrap, "No data", COL_DIM, COL_SURFACE_HI, &font_med_16, 10, 3);
+    s_fg_lbl = std_label(right, "Brak danych", COL_MUTE, STD_FONT_28);
+    lv_obj_set_width(s_fg_lbl, COL_W);
+    lv_obj_set_style_text_align(s_fg_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_pos(s_fg_lbl, 0, 206);
 
-    s_fg_hist = ui_caps_label(cont, "", COL_LABEL);
-    lv_obj_set_width(s_fg_hist, HALF);
+    s_fg_hist = std_label(right, "", COL_MUTE, STD_FONT_24);
+    lv_obj_set_width(s_fg_hist, COL_W);
     lv_obj_set_style_text_align(s_fg_hist, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_pos(s_fg_hist, HALF, 238);
+    lv_obj_set_pos(s_fg_hist, 0, 260);
 
-    if (DBG) Serial.println("[ScrMacro] Created");
+    if (DBG) Serial.println("[ScrMacro] Created (Standard Lcd.dc.html)");
     return scr;
 }
 
 static void update_vix(float vix, float vix_prev) {
     if (!s_vix_val) return;
 
-    if (vix < 0.1f) {
-        s_vix_valid = false;
-        ui_label_set_text_safe(s_vix_val, "--");
-        ui_pill_set(s_vix_lvl_pill, "No data", COL_DIM, COL_SURFACE_HI);
-        lv_obj_add_flag(s_vix_chg_pill.box, LV_OBJ_FLAG_HIDDEN);
-        set_vix_zone_highlight(-1);
-        lv_anim_del(s_vix_marker, vix_marker_anim_cb);
-        lv_obj_add_flag(s_vix_marker, LV_OBJ_FLAG_HIDDEN);
+    const bool vix_ok = (vix >= 0.1f && isfinite(vix));
+    if (!vix_ok) {
+        ui_label_set_text_safe(s_vix_val, STD_EMDASH);
+        ui_label_set_text_safe(s_vix_regime, "Brak danych");
+        set_vix_zones(-1);
+        if (s_vix_marker) lv_obj_add_flag(s_vix_marker, LV_OBJ_FLAG_HIDDEN);
         return;
     }
 
-    char buf[28];
-    snprintf(buf, sizeof(buf), "%.1f", vix);
-    ui_label_set_text_safe(s_vix_val, buf);
+    char vbuf[16];
+    std_fmt_price(vbuf, sizeof(vbuf), vix, 1);
+    ui_label_set_text_safe(s_vix_val, vbuf);
 
     int zone;
-    const char* lvl;
-    uint32_t col, bg;
-    if (vix < 20.0f)      { zone = 0; lvl = "Low";      col = COL_UP;     bg = COL_UP_BG; }
-    else if (vix < 30.0f) { zone = 1; lvl = "Elevated"; col = COL_YELLOW; bg = COL_WARN_BG; }
-    else                  { zone = 2; lvl = "High";     col = COL_DOWN;   bg = COL_DOWN_BG; }
-    ui_pill_set(s_vix_lvl_pill, lvl, col, bg);
-    set_vix_zone_highlight(zone);
+    const char* regime;
+    if (vix < 20.0f)      { zone = 0; regime = "Spokojnie"; }
+    else if (vix < 30.0f) { zone = 1; regime = "Nerwowo"; }
+    else                  { zone = 2; regime = "Panika"; }
 
-    if (vix_prev > 0.1f) {
-        float diff = vix - vix_prev;
-        float pct  = (diff / vix_prev) * 100.0f;
-        // For VIX, lower is calmer (COL_UP) and higher is stress (COL_DOWN)
-        uint32_t c_fg, c_bg;
-        if (diff <= -0.05f) {
-            c_fg = COL_UP;   c_bg = COL_UP_BG;
-            snprintf(buf, sizeof(buf), "%.1f (%.1f%%)", diff, pct);
-        } else if (diff >= 0.05f) {
-            c_fg = COL_DOWN; c_bg = COL_DOWN_BG;
-            snprintf(buf, sizeof(buf), "+%.1f (+%.1f%%)", diff, pct);
-        } else {
-            c_fg = COL_LABEL; c_bg = COL_SURFACE_HI;
-            snprintf(buf, sizeof(buf), "0.0 (0.0%%)");
-        }
-        ui_pill_set(s_vix_chg_pill, buf, c_fg, c_bg);
-        lv_obj_clear_flag(s_vix_chg_pill.box, LV_OBJ_FLAG_HIDDEN);
+    char rbuf[40];
+    if (vix_prev > 0.1f && isfinite(vix_prev)) {
+        const float pct = ((vix - vix_prev) / vix_prev) * 100.0f;
+        char pbuf[16];
+        std_fmt_pct(pbuf, sizeof(pbuf), pct, 1);
+        snprintf(rbuf, sizeof(rbuf), "%s, %s", regime, pbuf);
     } else {
-        lv_obj_add_flag(s_vix_chg_pill.box, LV_OBJ_FLAG_HIDDEN);
+        snprintf(rbuf, sizeof(rbuf), "%s", regime);
     }
+    ui_label_set_text_safe(s_vix_regime, rbuf);
+    set_vix_zones(zone);
 
-    lv_coord_t tx = vix_x(vix) - 2;
-    if (tx < BAR_X)              tx = BAR_X;
-    if (tx > BAR_X + BAR_W - 4)  tx = BAR_X + BAR_W - 4;
-
-    const bool was_valid = s_vix_valid;
-    const bool moved     = !was_valid || (s_vix_target_x != tx);
-    s_vix_target_x = tx;
-    s_vix_valid    = true;
-    lv_obj_clear_flag(s_vix_marker, LV_OBJ_FLAG_HIDDEN);
-    if (moved) {
-        lv_coord_t from_x = was_valid ? lv_obj_get_x(s_vix_marker) : BAR_X;
-        animate_vix_marker(from_x, s_vix_target_x);
+    if (s_vix_marker) {
+        lv_coord_t mx = BAR_X + (lv_coord_t)(vix_norm(vix) * BAR_W + 0.5f) - (MARKER_W / 2);
+        if (mx < BAR_X)                    mx = BAR_X;
+        if (mx > BAR_X + BAR_W - MARKER_W) mx = BAR_X + BAR_W - MARKER_W;
+        if (lv_obj_get_x(s_vix_marker) != mx) lv_obj_set_x(s_vix_marker, mx);
+        lv_obj_clear_flag(s_vix_marker, LV_OBJ_FLAG_HIDDEN);
     }
 }
 
 static void update_fg(int val, int yest, int week, const char* label) {
-    if (!s_fg_meter || !s_fg_needle) return;
+    if (!s_fg_arc || !s_fg_val) return;
 
     const bool has_data = label && label[0] != '\0' && strcmp(label, "N/A") != 0;
     if (!has_data) {
-        s_fg_valid = false;
-        ui_label_set_text_safe(s_fg_val, "--");
-        ui_pill_set(s_fg_pill, "No data", COL_DIM, COL_SURFACE_HI);
+        if (s_fg_arc_val != 0) {
+            lv_arc_set_value(s_fg_arc, 0);
+            s_fg_arc_val = 0;
+        }
+        ui_label_set_text_safe(s_fg_val, STD_EMDASH);
+        ui_label_set_text_safe(s_fg_lbl, "Brak danych");
+        ui_set_color_safe(s_fg_lbl, COL_MUTE);
         ui_label_set_text_safe(s_fg_hist, "");
-        set_fg_arc_highlight(-1);
-        lv_anim_del(s_fg_needle, fg_needle_anim_cb);
-        lv_obj_add_flag(s_fg_meter, LV_OBJ_FLAG_HIDDEN);
         return;
     }
 
     if (val < 0)   val = 0;
     if (val > 100) val = 100;
 
-    int zone;
-    if (val < 25)      zone = 0;
-    else if (val < 45) zone = 1;
-    else if (val < 55) zone = 2;
-    else if (val < 75) zone = 3;
-    else               zone = 4;
-
-    lv_obj_clear_flag(s_fg_meter, LV_OBJ_FLAG_HIDDEN);
-    set_fg_arc_highlight(zone);
-
-    const bool was_valid = s_fg_valid;
-    const int  prev_val  = s_fg_val_cur;
-    s_fg_val_cur = val;
-    s_fg_valid   = true;
-    if (!was_valid || prev_val != val) {
-        animate_fg_needle(was_valid ? prev_val : 0, val);
+    if (s_fg_arc_val != val) {
+        lv_arc_set_value(s_fg_arc, val);
+        s_fg_arc_val = val;
     }
 
-    char buf[44];
-    snprintf(buf, sizeof(buf), "%d", val);
-    ui_label_set_text_safe(s_fg_val, buf);
-    ui_pill_set(s_fg_pill, label, fg_zone_color(zone), fg_zone_pill_bg(zone));
+    char vbuf[8];
+    snprintf(vbuf, sizeof(vbuf), "%d", val);
+    ui_label_set_text_safe(s_fg_val, vbuf);
+    ui_label_set_text_safe(s_fg_lbl, fg_label_pl(val));
+    ui_set_color_safe(s_fg_lbl, COL_ACCENT);
 
-    // Bottom comparison row: "YEST 48 (-2)  *  7D 52 (-6)" (using middle dot)
-    buf[0] = '\0';
-    char dy[8], dw[8];
+    char hbuf[40];
+    hbuf[0] = '\0';
     if (yest >= 0 && week >= 0) {
-        fmt_signed_delta(dy, sizeof(dy), val - yest);
-        fmt_signed_delta(dw, sizeof(dw), val - week);
-        snprintf(buf, sizeof(buf), "YEST %d (%s)  \xC2\xB7  7D %d (%s)", yest, dy, week, dw);
+        snprintf(hbuf, sizeof(hbuf), "Wczoraj %d " STD_MDOT " 7D %d", yest, week);
     } else if (yest >= 0) {
-        fmt_signed_delta(dy, sizeof(dy), val - yest);
-        snprintf(buf, sizeof(buf), "YEST %d (%s)", yest, dy);
+        snprintf(hbuf, sizeof(hbuf), "Wczoraj %d", yest);
     } else if (week >= 0) {
-        fmt_signed_delta(dw, sizeof(dw), val - week);
-        snprintf(buf, sizeof(buf), "7D %d (%s)", week, dw);
+        snprintf(hbuf, sizeof(hbuf), "7D %d", week);
     }
-    ui_label_set_text_safe(s_fg_hist, buf);
+    ui_label_set_text_safe(s_fg_hist, hbuf);
 }
 
 void screen_macro_update(const MacroData& m) {
@@ -391,12 +240,5 @@ void screen_macro_update(const MacroData& m) {
 }
 
 void screen_macro_on_enter() {
-    if (s_vix_valid && s_vix_marker) {
-        lv_obj_set_x(s_vix_marker, BAR_X);
-        animate_vix_marker(BAR_X, s_vix_target_x);
-    }
-    if (s_fg_valid && s_fg_meter && s_fg_needle) {
-        lv_meter_set_indicator_value(s_fg_meter, s_fg_needle, 0);
-        animate_fg_needle(0, s_fg_val_cur);
-    }
+    // Static opaque rendering: no enter animation to avoid ST7701 transition jitter.
 }
