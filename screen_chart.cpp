@@ -30,7 +30,8 @@ static lv_obj_t*        s_range_fill     = NULL;
 static lv_obj_t*        s_range_mark     = NULL;
 static lv_obj_t*        s_range_lo       = NULL;
 static lv_obj_t*        s_range_hi       = NULL;
-static lv_obj_t*        s_ema            = NULL;
+static lv_obj_t*        s_ema9           = NULL;
+static lv_obj_t*        s_ema20          = NULL;
 static lv_obj_t*        s_meta           = NULL;
 static lv_obj_t*        s_cycle[WL_MAX]  = {NULL};
 static const lv_font_t* s_sym_font       = NULL;
@@ -137,11 +138,14 @@ lv_obj_t* screen_chart_create() {
     lv_obj_set_style_text_align(s_range_hi, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_set_pos(s_range_hi, SIDE_X + SIDE_W - (SIDE_W / 2 + 12), 178);
 
-    // Bottom stack: EMA legend, RSI + interval, Watchlist cycle bars (y = 212..292)
-    s_ema = std_label(safe, "", COL_ACCENT, STD_FONT_24);
-    lv_obj_set_pos(s_ema, SIDE_X, 212);
+    // Bottom stack: color-coded EMA9/EMA20 legend, crisp RSI + interval, Watchlist cycle bars
+    s_ema9 = std_label(safe, "", COL_EMA, STD_FONT_24);
+    lv_obj_set_pos(s_ema9, SIDE_X, 212);
 
-    s_meta = std_label(safe, "", COL_MUTE, STD_FONT_24);
+    s_ema20 = std_label(safe, "", COL_EMA20, STD_FONT_24);
+    lv_obj_set_pos(s_ema20, SIDE_X + 86, 212);
+
+    s_meta = std_label(safe, "", COL_TEXT, STD_FONT_24);
     lv_obj_set_pos(s_meta, SIDE_X, 244);
 
     // Up to WL_MAX (8) cycle indicator bars at y = 284..289
@@ -255,12 +259,19 @@ void screen_chart_show(int idx, const CandleSeries& s, const AssetData* quote) {
     const bool    show_ema20 = (flags & CHART_FLAG_EMA20) != 0;
     const bool    show_rsi   = (flags & CHART_FLAG_RSI14) != 0;
 
-    const char* ema_txt = "";
-    if (show_ema9 && show_ema20) ema_txt = "EMA 9, 20";
-    else if (show_ema9)          ema_txt = "EMA 9";
-    else if (show_ema20)         ema_txt = "EMA 20";
-    ui_label_set_text_safe(s_ema, ema_txt);
-    ui_set_color_safe(s_ema, show_ema9 ? COL_ACCENT : COL_MUTE);
+    if (show_ema9) {
+        ui_label_set_text_safe(s_ema9, "EMA 9");
+        lv_obj_clear_flag(s_ema9, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(s_ema9, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (show_ema20) {
+        ui_label_set_text_safe(s_ema20, "EMA 20");
+        lv_obj_set_pos(s_ema20, show_ema9 ? (SIDE_X + 82) : SIDE_X, 212);
+        lv_obj_clear_flag(s_ema20, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(s_ema20, LV_OBJ_FLAG_HIDDEN);
+    }
 
     const char* iv = s.interval[0] ? s.interval : g_ui_cfg.interval;
 
@@ -297,7 +308,7 @@ void screen_chart_show(int idx, const CandleSeries& s, const AssetData* quote) {
 
     char mbuf[28];
     const float rsi = show_rsi ? compute_rsi14(s.k, s.count) : -1.0f;
-    uint32_t meta_col = COL_MUTE;
+    uint32_t meta_col = COL_TEXT;
     if (show_rsi && rsi >= 0.0f) {
         if (iv && iv[0]) snprintf(mbuf, sizeof(mbuf), "RSI %ld " STD_MDOT " %s", lroundf(rsi), iv);
         else             snprintf(mbuf, sizeof(mbuf), "RSI %ld", lroundf(rsi));
@@ -305,6 +316,7 @@ void screen_chart_show(int idx, const CandleSeries& s, const AssetData* quote) {
         else if (rsi <= 30.0f) meta_col = COL_UP;
     } else {
         snprintf(mbuf, sizeof(mbuf), "%s", iv ? iv : "");
+        meta_col = COL_MUTE;
     }
     ui_label_set_text_safe(s_meta, mbuf);
     ui_set_color_safe(s_meta, meta_col);

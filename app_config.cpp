@@ -137,12 +137,12 @@ static const UiPalette PAL_DARK = {
     0x93A0AB,   // label
     0x93A0AB,   // dim
     0x4A545E,   // faint
-    0xF3F6F8,   // white
+    0xFFFFFF,   // white (pure white progress bar / highest-contrast ink in dark mode)
     0xFFD93D,   // yellow
     0xFF6B35,   // orange
     0x7BED9F,   // lightgreen
-    0x8FA2FF,   // ema (overwritten per theme accent)
-    0x93A0AB,   // ema20
+    0xF5B041,   // ema (amber gold EMA9 for Candles)
+    0x38BDF8,   // ema20 (sky cyan EMA20 for Candles)
     0x2B230B,   // warn_bg
     0x2E150A,   // orange_bg
     0x19E3B1,   // up (overwritten per theme)
@@ -175,12 +175,12 @@ static const UiPalette PAL_LIGHT = {
     0x55616B,   // label
     0x55616B,   // dim
     0xBFC8D6,   // faint
-    0x0F1417,   // white (highest-contrast ink in light mode)
+    0x1E293B,   // white (dark slate progress bar / highest-contrast ink in light mode)
     0xB57400,   // yellow
     0xD9480F,   // orange
     0x249652,   // lightgreen
-    0x485386,   // ema (overwritten per theme accent)
-    0x55616B,   // ema20
+    0xB57400,   // ema (deep amber EMA9 in light mode)
+    0x0284C7,   // ema20 (deep sky cyan EMA20 in light mode)
     0xFEF3C7,   // warn_bg
     0xFFEDD5,   // orange_bg
     0x08775B,   // up (overwritten per theme)
@@ -642,7 +642,6 @@ void app_config_init() {
         g_pal.up      = s_boot_light_mode ? mix_rgb(s_boot_custom_up, 0x000000, 148) : s_boot_custom_up;
         g_pal.down    = s_boot_light_mode ? mix_rgb(s_boot_custom_down, 0x000000, 148) : s_boot_custom_down;
         g_pal.accent  = s_boot_light_mode ? mix_rgb(s_boot_custom_accent, 0x000000, 148) : s_boot_custom_accent;
-        g_pal.ema     = g_pal.accent;
         g_pal.up_bg   = mix_rgb(g_pal.up, g_pal.bg, pill_mix);
         g_pal.down_bg = mix_rgb(g_pal.down, g_pal.bg, pill_mix);
     } else {
@@ -652,7 +651,6 @@ void app_config_init() {
         g_pal.up         = THEME_UP[s_boot_light_mode][s_boot_theme];
         g_pal.down       = THEME_DOWN[s_boot_light_mode][s_boot_theme];
         g_pal.accent     = THEME_ACCENT[s_boot_light_mode][s_boot_theme];
-        g_pal.ema        = g_pal.accent;
         g_pal.up_bg      = THEME_UP_BG[s_boot_light_mode][s_boot_theme];
         g_pal.down_bg    = THEME_DOWN_BG[s_boot_light_mode][s_boot_theme];
     }

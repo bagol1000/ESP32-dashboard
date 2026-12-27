@@ -316,8 +316,8 @@ static void draw_cb(lv_event_t* e) {
             has_prev = true;
         }
     };
-    if (show_ema20) draw_ema(EMA20_ALPHA, COL_MUTE);
-    if (show_ema9)  draw_ema(EMA9_ALPHA,  COL_ACCENT);
+    if (show_ema20) draw_ema(EMA20_ALPHA, COL_EMA20);
+    if (show_ema9)  draw_ema(EMA9_ALPHA,  COL_EMA);
 
     // 6. Visible High / Low callouts near extreme wicks (STD_FONT_24 has 'H' & 'L')
     const lv_font_t* call_f = STD_FONT_24;

@@ -19,12 +19,12 @@ static void strip_obj(lv_obj_t* o) {
 void std_chrome_init() {
     lv_obj_t* top = lv_layer_top();
 
-    // Bottom 5 px rotation progress bar at y = 306..310 (above the 9 px ST7701 black guard band)
+    // Bottom 5 px rotation progress bar at y = 306..310 (white on dark, slate on light)
     s_std_prog = lv_obj_create(top);
     strip_obj(s_std_prog);
     lv_obj_set_pos(s_std_prog, 0, STD_PROG_Y);
     lv_obj_set_size(s_std_prog, 0, STD_PROG_H);
-    lv_obj_set_style_bg_color(s_std_prog, lv_color_hex(COL_ACCENT), 0);
+    lv_obj_set_style_bg_color(s_std_prog, lv_color_hex(COL_WHITE), 0);
     lv_obj_set_style_bg_opa(s_std_prog, LV_OPA_COVER, 0);
     lv_obj_add_flag(s_std_prog, LV_OBJ_FLAG_HIDDEN);
 
