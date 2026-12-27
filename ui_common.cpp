@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstring>
 #include "ui_common.h"
+#include "ui_std.h"
 #include "ui_poster.h"
 #include "app_config.h"
 
@@ -249,18 +250,34 @@ void ui_init() {
         s_badge_col[i] = COL_LABEL;
     }
 
-    if (DBG) Serial.println("[UI] Header+dots init");
+    std_chrome_init();
+    if (DBG) Serial.println("[UI] Header+dots+std chrome init");
+}
+
+static bool s_chrome_allowed = true;
+
+static void sync_chrome_for(ScreenIndex idx) {
+    if (!s_chrome_allowed) {
+        if (s_hdr_root)  lv_obj_add_flag(s_hdr_root, LV_OBJ_FLAG_HIDDEN);
+        if (s_dots_root) lv_obj_add_flag(s_dots_root, LV_OBJ_FLAG_HIDDEN);
+        std_chrome_set_prog_visible(false);
+        return;
+    }
+    const bool fb = std_screen_is_fullbleed(idx);
+    if (s_hdr_root) {
+        if (fb) lv_obj_add_flag(s_hdr_root, LV_OBJ_FLAG_HIDDEN);
+        else    lv_obj_clear_flag(s_hdr_root, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (s_dots_root) {
+        if (fb) lv_obj_add_flag(s_dots_root, LV_OBJ_FLAG_HIDDEN);
+        else    lv_obj_clear_flag(s_dots_root, LV_OBJ_FLAG_HIDDEN);
+    }
+    std_chrome_set_prog_visible(fb);
 }
 
 void ui_set_chrome_visible(bool visible) {
-    if (s_hdr_root) {
-        if (visible) lv_obj_clear_flag(s_hdr_root, LV_OBJ_FLAG_HIDDEN);
-        else         lv_obj_add_flag(s_hdr_root, LV_OBJ_FLAG_HIDDEN);
-    }
-    if (s_dots_root) {
-        if (visible) lv_obj_clear_flag(s_dots_root, LV_OBJ_FLAG_HIDDEN);
-        else         lv_obj_add_flag(s_dots_root, LV_OBJ_FLAG_HIDDEN);
-    }
+    s_chrome_allowed = visible;
+    sync_chrome_for(g_current_scr);
 }
 
 static void apply_header_for(ScreenIndex idx) {
@@ -289,6 +306,7 @@ void ui_set_screen_badge(ScreenIndex idx, const char* text, uint32_t color) {
 }
 
 void ui_header_set_progress(uint8_t pct) {
+    std_chrome_set_progress(pct);
     if (!s_hdr_prog) return;
     if (pct > 100) pct = 100;
     const lv_coord_t w = (lv_coord_t)((uint32_t)SCREEN_WIDTH * pct / 100U);
@@ -343,6 +361,7 @@ void ui_show_screen(ScreenIndex idx) {
     if (idx >= SCR_COUNT || !g_screens[idx]) return;
     lv_scr_load(g_screens[idx]);
     g_current_scr = idx;
+    sync_chrome_for(idx);
     apply_header_for(idx);
     ui_dots_update();
     ui_header_set_progress(0);
@@ -369,6 +388,7 @@ static void navigate_load(ScreenIndex idx, bool forward) {
     s_anim_guard = ms + 120;
     lv_scr_load_anim(g_screens[idx], anim, ms, 0, false);
     g_current_scr = idx;
+    sync_chrome_for(g_current_scr);
     apply_header_for(g_current_scr);
     ui_dots_update();
     ui_header_set_progress(0);

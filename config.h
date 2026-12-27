@@ -8,9 +8,16 @@
 #define CONTENT_H      (SCREEN_HEIGHT - HEADER_HEIGHT - DOTS_HEIGHT)   // 274
 #define CONTENT_W      SCREEN_WIDTH
 
+// Redesigned Standard UI safe canvas: y = 0..310 (y = 311..319 MUST remain pure #000000 on ST7701)
+#define STD_SCREEN_W   SCREEN_WIDTH
+#define STD_SAFE_H     311
+#define STD_PROG_H     5
+#define STD_PROG_Y     (STD_SAFE_H - STD_PROG_H)   // 306
+#define STD_CONTENT_H  STD_PROG_Y                  // 306
+
 // ---------------------------------------------------------------------------
-// Palette - "Hybrid A+C": dark (pure black) or light (cool off-white) mode,
-// pre-mixed opaque surfaces/pills (no alpha blending), theme-selectable up/down colours.
+// Palette - Standard redesign (Lcd.dc.html) + legacy fields for unmigrated screens.
+// All fills are pre-mixed opaque RGB (LV_OPA_COVER, no alpha blending).
 // Active palette is populated at boot by app_config_init().
 //
 // UI_LIGHT_MODE:
@@ -38,14 +45,25 @@ struct UiPalette {
     uint32_t yellow;
     uint32_t orange;
     uint32_t lightgreen;
-    uint32_t ema;           // warm amber for EMA9 overlay on candlestick chart
-    uint32_t ema20;         // cool cyan for EMA20 overlay on candlestick chart
+    uint32_t ema;           // EMA9 overlay on candlestick chart (matches theme accent)
+    uint32_t ema20;         // EMA20 overlay on candlestick chart
     uint32_t warn_bg;       // pre-mixed yellow pill background
     uint32_t orange_bg;     // pre-mixed orange pill background
-    uint32_t up;            // theme-dependent positive colour
-    uint32_t down;          // theme-dependent negative colour
+    uint32_t up;            // theme-dependent positive colour (darkened in light mode)
+    uint32_t down;          // theme-dependent negative colour (darkened in light mode)
     uint32_t up_bg;         // pre-mixed positive pill background
     uint32_t down_bg;       // pre-mixed negative pill background
+    // Standard redesign tokens (Lcd.dc.html)
+    uint32_t accent;        // theme-dependent accent (darkened in light mode)
+    uint32_t up_raw;        // raw theme up (Heatmap mix, Alert bg)
+    uint32_t down_raw;      // raw theme down (Heatmap mix, Alert bg)
+    uint32_t accent_raw;    // raw theme accent (Komunikat bg)
+    uint32_t line;          // 2 px dividers & gridlines (#20272E dark / #D3DADF light)
+    uint32_t mute;          // muted secondary text (#93A0AB dark / #55616B light)
+    uint32_t card_bg;       // Watchlist cards surface (#151B21 dark / #FFFFFF light)
+    uint32_t grid_bg;       // Watchlist cards outer backdrop (#07090C dark / #DDE3E7 light)
+    uint32_t heat_base;     // Heatmap neutral OKLab mix base (#171D22 dark / #E9EDF0 light)
+    uint32_t vol_bar;       // pre-mixed Candles volume bar (#3F454C dark / #B5BBC0 light)
 };
 extern UiPalette g_pal;
 
@@ -74,6 +92,16 @@ extern UiPalette g_pal;
 #define COL_DOWN        (g_pal.down)
 #define COL_UP_BG       (g_pal.up_bg)
 #define COL_DOWN_BG     (g_pal.down_bg)
+#define COL_ACCENT      (g_pal.accent)
+#define COL_UP_RAW      (g_pal.up_raw)
+#define COL_DOWN_RAW    (g_pal.down_raw)
+#define COL_ACCENT_RAW  (g_pal.accent_raw)
+#define COL_LINE        (g_pal.line)
+#define COL_MUTE        (g_pal.mute)
+#define COL_CARD_BG     (g_pal.card_bg)
+#define COL_GRID_BG     (g_pal.grid_bg)
+#define COL_HEAT_BASE   (g_pal.heat_base)
+#define COL_VOL_BAR     (g_pal.vol_bar)
 
 // ---------------------------------------------------------------------------
 // Fetch timing

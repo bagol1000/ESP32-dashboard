@@ -122,79 +122,105 @@ void app_config_set_screen_dwell(AppSettings& c, ScreenIndex idx, uint8_t sec) {
     else              c.screen_dwell_v25[(int)idx - 7] = sec;
 }
 
-// Base palettes (all fills pre-mixed opaque RGB, no alpha blending)
+// Base palettes matching Lcd.dc.html (all fills pre-mixed opaque RGB, no alpha blending)
 static const UiPalette PAL_DARK = {
-    0x000000,   // bg
-    0x0D1014,   // surface
-    0x161B22,   // surface_hi
-    0x222831,   // border
-    0x262626,   // div
-    0x1C1C1C,   // grid
-    0x1A1A1A,   // track
-    0xF5F5F5,   // text
-    0xE6E6E6,   // value
-    0xCFCFCF,   // symbol
-    0xA6A6A6,   // label
-    0x8C8C8C,   // dim
-    0x4A4A4A,   // faint
-    0xFFFFFF,   // white
+    0x07090C,   // bg
+    0x151B21,   // surface
+    0x1B222A,   // surface_hi
+    0x20272E,   // border
+    0x20272E,   // div
+    0x20272E,   // grid
+    0x20272E,   // track
+    0xF3F6F8,   // text
+    0xE6EBF0,   // value
+    0xCFD6DC,   // symbol
+    0x93A0AB,   // label
+    0x93A0AB,   // dim
+    0x4A545E,   // faint
+    0xF3F6F8,   // white
     0xFFD93D,   // yellow
     0xFF6B35,   // orange
     0x7BED9F,   // lightgreen
-    0xF5B041,   // ema
-    0x38BDF8,   // ema20 (cool cyan)
+    0x8FA2FF,   // ema (overwritten per theme accent)
+    0x93A0AB,   // ema20
     0x2B230B,   // warn_bg
     0x2E150A,   // orange_bg
-    0x00E07A,   // up (overwritten per theme)
-    0xFF4757,   // down
-    0x052918,   // up_bg
-    0x2E0D12,   // down_bg
+    0x19E3B1,   // up (overwritten per theme)
+    0xFF5C7A,   // down
+    0x0A2E25,   // up_bg
+    0x31141B,   // down_bg
+    0x8FA2FF,   // accent
+    0x19E3B1,   // up_raw
+    0xFF5C7A,   // down_raw
+    0x8FA2FF,   // accent_raw
+    0x20272E,   // line
+    0x93A0AB,   // mute
+    0x151B21,   // card_bg
+    0x07090C,   // grid_bg
+    0x171D22,   // heat_base
+    0x3F454C,   // vol_bar
 };
 
 static const UiPalette PAL_LIGHT = {
-    0xF7F8FA,   // bg (cool alabaster white)
-    0xEAEFF5,   // surface (elevated panel)
-    0xDFE6F0,   // surface_hi (highlighted row / neutral pill)
-    0xC8D1DE,   // border
-    0xCFD6E1,   // div (2 px hairlines)
-    0xE3E8F0,   // grid
-    0xDCE2EC,   // track
-    0x11161E,   // text (near-black charcoal)
-    0x222B38,   // value
+    0xF5F7F8,   // bg
+    0xFFFFFF,   // surface
+    0xE9EDF0,   // surface_hi
+    0xD3DADF,   // border
+    0xD3DADF,   // div
+    0xD3DADF,   // grid
+    0xD3DADF,   // track
+    0x0F1417,   // text
+    0x1E252B,   // value
     0x364152,   // symbol
-    0x556275,   // label
-    0x758296,   // dim
+    0x55616B,   // label
+    0x55616B,   // dim
     0xBFC8D6,   // faint
-    0x0B0F17,   // white (highest-contrast ink / needles / markers / active dot)
-    0xB57400,   // yellow (deep legible amber)
-    0xD9480F,   // orange (rich deep orange)
-    0x249652,   // lightgreen (mid green for F&G greed zone)
-    0xD97706,   // ema (warm amber)
-    0x0284C7,   // ema20 (deep sky cyan)
-    0xFEF3C7,   // warn_bg (soft pastel amber pill)
-    0xFFEDD5,   // orange_bg (soft pastel orange pill)
-    0x00994F,   // up (overwritten per theme)
-    0xD92337,   // down
-    0xDDF7E8,   // up_bg
-    0xFDE2E6,   // down_bg
+    0x0F1417,   // white (highest-contrast ink in light mode)
+    0xB57400,   // yellow
+    0xD9480F,   // orange
+    0x249652,   // lightgreen
+    0x485386,   // ema (overwritten per theme accent)
+    0x55616B,   // ema20
+    0xFEF3C7,   // warn_bg
+    0xFFEDD5,   // orange_bg
+    0x08775B,   // up (overwritten per theme)
+    0x862C3D,   // down
+    0xD9ECE8,   // up_bg
+    0xF7D5DC,   // down_bg
+    0x485386,   // accent
+    0x19E3B1,   // up_raw
+    0xFF5C7A,   // down_raw
+    0x8FA2FF,   // accent_raw
+    0xD3DADF,   // line
+    0x55616B,   // mute
+    0xFFFFFF,   // card_bg
+    0xDDE3E7,   // grid_bg
+    0xE9EDF0,   // heat_base
+    0xB5BBC0,   // vol_bar
 };
 
-// up / down colours (and pre-mixed pill backgrounds) per built-in theme, [dark=0, light=1]
+// Built-in theme triplets matching Lcd.dc.html / Aplikacja.dc.html PALS:
+//   0 = neon, 1 = classic, 2 = colorblind
+// [dark=0 (raw), light=1 (OKLab 62% toward #000000)]
 static const uint32_t THEME_UP[2][3] = {
-    {0x00E07A, 0x26A69A, 0x3D9BFF},   // dark
-    {0x00994F, 0x147D72, 0x1A6BDB},   // light
+    {0x19E3B1, 0x35C46A, 0x4DA6FF},   // dark
+    {0x08775B, 0x176634, 0x245586},   // light
 };
 static const uint32_t THEME_DOWN[2][3] = {
-    {0xFF4757, 0xEF5350, 0xFF9F1C},   // dark
-    {0xD92337, 0xC63330, 0xC46500},   // light
+    {0xFF5C7A, 0xF0524F, 0xFF9F2E},   // dark
+    {0x862C3D, 0x7E2725, 0x865113},   // light
+};
+static const uint32_t THEME_ACCENT[2][3] = {
+    {0x8FA2FF, 0xF2B84B, 0xE4E8EC},   // dark
+    {0x485386, 0x7F5F23, 0x77797C},   // light
 };
 static const uint32_t THEME_UP_BG[2][3] = {
-    {0x052918, 0x08221F, 0x0B1E33},   // dark
-    {0xDDF7E8, 0xDCF2EE, 0xDCEBFF},   // light
+    {0x0A2E25, 0x0E2918, 0x0F2236},   // dark
+    {0xD9ECE8, 0xDDF2E5, 0xDCEBFF},   // light
 };
 static const uint32_t THEME_DOWN_BG[2][3] = {
-    {0x2E0D12, 0x2C1110, 0x2E1D05},   // dark
-    {0xFDE2E6, 0xFBE3E2, 0xFEF0D6},   // light
+    {0x31141B, 0x2E1313, 0x30200B},   // dark
+    {0xF7D5DC, 0xFBE3E2, 0xFEF0D6},   // light
 };
 
 // Pre-mixes fg over bg by ratio (0..256) to produce opaque tinted pill fills for custom palettes.
@@ -596,16 +622,26 @@ void app_config_init() {
     g_pal = s_boot_light_mode ? PAL_LIGHT : PAL_DARK;
     if (s_boot_theme == THEME_CUSTOM) {
         const int pill_mix = s_boot_light_mode ? 38 : 44;
-        g_pal.up      = s_boot_custom_up;
-        g_pal.down    = s_boot_custom_down;
-        g_pal.ema     = s_boot_custom_accent;
-        g_pal.up_bg   = mix_rgb(s_boot_custom_up, g_pal.bg, pill_mix);
-        g_pal.down_bg = mix_rgb(s_boot_custom_down, g_pal.bg, pill_mix);
+        g_pal.up_raw     = s_boot_custom_up;
+        g_pal.down_raw   = s_boot_custom_down;
+        g_pal.accent_raw = s_boot_custom_accent;
+        // In light mode darken custom colours ~62% toward black to preserve contrast on #F5F7F8
+        g_pal.up      = s_boot_light_mode ? mix_rgb(s_boot_custom_up, 0x000000, 148) : s_boot_custom_up;
+        g_pal.down    = s_boot_light_mode ? mix_rgb(s_boot_custom_down, 0x000000, 148) : s_boot_custom_down;
+        g_pal.accent  = s_boot_light_mode ? mix_rgb(s_boot_custom_accent, 0x000000, 148) : s_boot_custom_accent;
+        g_pal.ema     = g_pal.accent;
+        g_pal.up_bg   = mix_rgb(g_pal.up, g_pal.bg, pill_mix);
+        g_pal.down_bg = mix_rgb(g_pal.down, g_pal.bg, pill_mix);
     } else {
-        g_pal.up      = THEME_UP[s_boot_light_mode][s_boot_theme];
-        g_pal.down    = THEME_DOWN[s_boot_light_mode][s_boot_theme];
-        g_pal.up_bg   = THEME_UP_BG[s_boot_light_mode][s_boot_theme];
-        g_pal.down_bg = THEME_DOWN_BG[s_boot_light_mode][s_boot_theme];
+        g_pal.up_raw     = THEME_UP[0][s_boot_theme];
+        g_pal.down_raw   = THEME_DOWN[0][s_boot_theme];
+        g_pal.accent_raw = THEME_ACCENT[0][s_boot_theme];
+        g_pal.up         = THEME_UP[s_boot_light_mode][s_boot_theme];
+        g_pal.down       = THEME_DOWN[s_boot_light_mode][s_boot_theme];
+        g_pal.accent     = THEME_ACCENT[s_boot_light_mode][s_boot_theme];
+        g_pal.ema        = g_pal.accent;
+        g_pal.up_bg      = THEME_UP_BG[s_boot_light_mode][s_boot_theme];
+        g_pal.down_bg    = THEME_DOWN_BG[s_boot_light_mode][s_boot_theme];
     }
 }
 
