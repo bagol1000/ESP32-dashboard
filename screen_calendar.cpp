@@ -18,9 +18,9 @@ static const lv_coord_t ROW_Y0     = 6;
 static const lv_coord_t ROW_H      = 74;
 static const lv_coord_t TEXT_Y     = 17;   // vertically centered for STD_FONT_32 (line_height = 39)
 static const lv_coord_t COL_TIME_X = 28;
-static const lv_coord_t COL_TIME_W = 124;
-static const lv_coord_t COL_NAME_X = 158;
-static const lv_coord_t COL_NAME_W = 392;
+static const lv_coord_t COL_TIME_W = 136;
+static const lv_coord_t COL_NAME_X = 170;
+static const lv_coord_t COL_NAME_W = 380;
 static const lv_coord_t COL_FCST_X = 558;
 static const lv_coord_t COL_FCST_W = 154;
 static const lv_coord_t COL_IMP_X  = 732;  // 3 x 16 px + 2 x 6 px = 60 px -> right edge 792 (pad 28)
@@ -207,14 +207,18 @@ int screen_calendar_update(const CalendarEvent* events, int count, CalendarState
         }
     }
 
-    // Next upcoming event (5-minute grace window)
-    int next_idx = -1;
+    // Next upcoming event (5-minute grace window) & alert-eligible event (respects cal_alert_high_only)
+    int next_idx  = -1;
+    int alert_idx = -1;
     for (int i = 0; i < n; i++) {
         if ((time_t)events[shown[i]].timestamp >= now - 300) {
-            next_idx = i;
-            break;
+            if (next_idx < 0) next_idx = i;
+            if (alert_idx < 0 && (!g_ui_cfg.cal_alert_high_only || events[shown[i]].impact >= 3)) {
+                alert_idx = i;
+            }
         }
     }
+    if (alert_idx < 0) alert_idx = next_idx;
 
     // Sliding 4-row window: 1 past event for context above upcoming events, no empty trailing rows
     int first = 0;
@@ -237,9 +241,8 @@ int screen_calendar_update(const CalendarEvent* events, int count, CalendarState
         CalRow& r = s_rows[i];
         const int  k           = first + i;
         const bool used        = (k < n);
-        const bool is_next     = used && (k == next_idx);
-        const bool is_alert    = is_next && alert_red;
-        const bool alert_below = used && (k + 1 < n) && ((k + 1) == next_idx) && alert_red;
+        const bool is_alert    = used && (k == alert_idx) && alert_red;
+        const bool alert_below = used && (k + 1 < n) && ((k + 1) == alert_idx) && alert_red;
 
         set_hidden(r.row.root, !used);
         if (!used) continue;
@@ -257,6 +260,11 @@ int screen_calendar_update(const CalendarEvent* events, int count, CalendarState
         struct tm lt;
         localtime_r(&ts, &lt);
         char tbuf[16];
+        const lv_font_t* tf = week_mode ? STD_FONT_28 : STD_FONT_32;
+        if (lv_obj_get_style_text_font(r.time, 0) != tf) {
+            lv_obj_set_style_text_font(r.time, tf, 0);
+            lv_obj_set_y(r.time, week_mode ? (TEXT_Y + 3) : TEXT_Y);
+        }
         if (week_mode) {
             const int wday = (lt.tm_wday >= 0 && lt.tm_wday < 7) ? lt.tm_wday : 0;
             snprintf(tbuf, sizeof(tbuf), "%s %02d:%02d", DAY_ABBR_PL[wday], lt.tm_hour, lt.tm_min);

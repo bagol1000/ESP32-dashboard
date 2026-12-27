@@ -365,7 +365,7 @@ void ui_overlay_init() {
     s_night_root = std_box(top, 0, 0, STD_SCREEN_W, STD_SAFE_H, COL_NIGHT_BG, 0);
     lv_obj_add_flag(s_night_root, LV_OBJ_FLAG_HIDDEN);
 
-    s_night_clk = std_label(s_night_root, "--:--", COL_NIGHT_FG, STD_FONT_168N);
+    s_night_clk = std_label(s_night_root, "00:00", COL_NIGHT_FG, STD_FONT_168N);
     lv_obj_set_style_text_letter_space(s_night_clk, -5, 0);
     lv_obj_set_pos(s_night_clk, 44, 42);
 
@@ -421,11 +421,13 @@ void ui_overlay_show_message(const char* text, uint32_t duration_sec) {
     set_top_bar("Komunikat", rbuf, top, STD_FONT_28, 32, 22);
 
     const char* body = (text && text[0]) ? text : " ";
-    const size_t len = strlen(body);
-    const lv_font_t* mf = (len > 44) ? STD_FONT_36B : STD_FONT_64B;
+    lv_point_t msz;
+    lv_txt_get_size(&msz, body, STD_FONT_64B, -2, -4, STD_SCREEN_W - 64, LV_TEXT_FLAG_NONE);
+    const bool use_small = (msz.y > (PROG_Y - 64));
+    const lv_font_t* mf = use_small ? STD_FONT_36B : STD_FONT_64B;
     lv_obj_set_style_text_font(s_msg_lbl, mf, 0);
-    lv_obj_set_style_text_letter_space(s_msg_lbl, (len > 44) ? -1 : -2, 0);
-    lv_obj_set_style_text_line_space(s_msg_lbl, (len > 44) ? 2 : -4, 0);
+    lv_obj_set_style_text_letter_space(s_msg_lbl, use_small ? -1 : -2, 0);
+    lv_obj_set_style_text_line_space(s_msg_lbl, use_small ? 2 : -4, 0);
     ui_set_color_safe(s_msg_lbl, INK_DARK);
     ui_label_set_text_safe(s_msg_lbl, body);
 
@@ -502,8 +504,25 @@ void ui_overlay_show_alert(const char* symbol, float change_pct, float price, ui
     set_top_bar(hdr, clk, top, STD_FONT_28, 32, 22);
 
     const char* sym = (symbol && symbol[0]) ? symbol : "ALERT";
+    char cbuf[20];
+    std_fmt_pct(cbuf, sizeof(cbuf), isfinite(change_pct) ? change_pct : 0.0f, 1);
+
     const lv_font_t* sf = is_caps88_safe(sym) ? STD_FONT_88C :
                           is_caps54_safe(sym) ? STD_FONT_54  : STD_FONT_36B;
+    const lv_font_t* pf = (isfinite(change_pct) && fabsf(change_pct) >= 100.0f)
+                          ? STD_FONT_108N : STD_FONT_154N;
+
+    // Guarantee symbol and huge % never overlap inside 756 px inner width
+    const lv_coord_t pane_w = STD_SCREEN_W - 64;
+    auto fits_alert = [&](const lv_font_t* f_s, const lv_font_t* f_p) {
+        const lv_coord_t sw = lv_txt_get_width(sym,  strlen(sym),  f_s, -2, LV_TEXT_FLAG_NONE);
+        const lv_coord_t pw = lv_txt_get_width(cbuf, strlen(cbuf), f_p, -5, LV_TEXT_FLAG_NONE);
+        return (sw + pw + 24) <= pane_w;
+    };
+    if (!fits_alert(sf, pf) && sf == STD_FONT_88C && is_caps54_safe(sym)) sf = STD_FONT_54;
+    if (!fits_alert(sf, pf) && pf == STD_FONT_154N)                       pf = STD_FONT_108N;
+    if (!fits_alert(sf, pf))                                              sf = STD_FONT_36B;
+
     lv_obj_set_style_text_font(s_alert_sym, sf, 0);
     ui_label_set_text_safe(s_alert_sym, sym);
 
@@ -516,10 +535,6 @@ void ui_overlay_show_alert(const char* symbol, float change_pct, float price, ui
         lv_obj_add_flag(s_alert_prc, LV_OBJ_FLAG_HIDDEN);
     }
 
-    char cbuf[20];
-    std_fmt_pct(cbuf, sizeof(cbuf), isfinite(change_pct) ? change_pct : 0.0f, 1);
-    const lv_font_t* pf = (isfinite(change_pct) && fabsf(change_pct) >= 100.0f)
-                          ? STD_FONT_108N : STD_FONT_154N;
     lv_obj_set_style_text_font(s_alert_pct, pf, 0);
     ui_label_set_text_safe(s_alert_pct, cbuf);
     lv_obj_align(s_alert_pct, LV_ALIGN_RIGHT_MID, 0, 0);

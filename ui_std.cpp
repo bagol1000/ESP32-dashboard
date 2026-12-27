@@ -230,7 +230,7 @@ void std_fmt_date_pl(char* buf, int sz, const struct tm& t) {
     };
     static const char* const MONTHS[12] = {
         "stycznia", "lutego", "marca", "kwietnia", "maja", "czerwca",
-        "lipca", "sierpnia", "wrze\xC5\x9Bnia", "pa\xC5\xBAdziernika", "listopada", "grudnia"
+        "lipca", "sierpnia", "wrze\xC5\x9Bnia", "pa\xC5\xBA" "dziernika", "listopada", "grudnia"
     };
     const int d = (t.tm_wday >= 0 && t.tm_wday < 7) ? t.tm_wday : 0;
     const int m = (t.tm_mon >= 0 && t.tm_mon < 12) ? t.tm_mon : 0;

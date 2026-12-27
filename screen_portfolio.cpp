@@ -20,11 +20,11 @@ static const lv_coord_t LIST_Y     = 8;
 static const lv_coord_t AVAIL_H    = 290;   // y = 8..298 (<= 305)
 
 // Right-list columns across 438 px:
-//   Symbol left (x = 0..152) | Market value right-aligned at w - 122 = 316 | P&L % right-aligned at 438
-static const lv_coord_t W_SYM      = 152;
-static const lv_coord_t X_VAL      = 156;
-static const lv_coord_t W_VAL      = (LIST_W - 122) - X_VAL;  // 160 (right edge at 316 = LIST_W - 122)
-static const lv_coord_t W_PCT      = 118;                     // right-aligned to LIST_W = 438
+//   Symbol left (x = 0..136) | Market value right-aligned at 290 | P&L % right-aligned at 438
+static const lv_coord_t W_SYM      = 136;
+static const lv_coord_t X_VAL      = 140;
+static const lv_coord_t W_VAL      = (LIST_W - 148) - X_VAL;  // 150 (right edge at 290)
+static const lv_coord_t W_PCT      = 144;                     // fits "+142,5%" in STD_FONT_32
 
 struct PortRow {
     StdRow    row;

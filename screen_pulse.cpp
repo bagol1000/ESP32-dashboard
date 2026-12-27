@@ -62,6 +62,21 @@ static void set_val_font(PulseTile& t, const char* txt) {
     }
 }
 
+static void fit_pulse_header(PulseTile& t, const char* name_txt, const char* chg_txt) {
+    if (!t.name || !t.chg) return;
+    const char* nt = name_txt ? name_txt : "";
+    const char* ct = chg_txt  ? chg_txt  : "";
+    const lv_coord_t nw28 = lv_txt_get_width(nt, strlen(nt), STD_FONT_28, 0, LV_TEXT_FLAG_NONE);
+    const lv_coord_t cw28 = lv_txt_get_width(ct, strlen(ct), STD_FONT_28, 0, LV_TEXT_FLAG_NONE);
+    const lv_font_t* f = (nw28 + cw28 + 8 <= t.inner_w) ? STD_FONT_28 : STD_FONT_24;
+    if (lv_obj_get_style_text_font(t.name, 0) != f) lv_obj_set_style_text_font(t.name, f, 0);
+    if (lv_obj_get_style_text_font(t.chg,  0) != f) lv_obj_set_style_text_font(t.chg,  f, 0);
+    const lv_coord_t cw = lv_txt_get_width(ct, strlen(ct), f, 0, LV_TEXT_FLAG_NONE);
+    lv_coord_t max_nw = t.inner_w - cw - 6;
+    if (max_nw < 48) max_nw = 48;
+    lv_obj_set_width(t.name, max_nw);
+}
+
 lv_obj_t* screen_pulse_create() {
     lv_obj_t* scr = NULL;
     lv_obj_t* safe = std_screen_create(&scr, COL_BG);
@@ -92,6 +107,7 @@ lv_obj_t* screen_pulse_create() {
         t.val_font = STD_FONT_44N;
 
         t.name = std_label(t.box, STD_EMDASH, COL_TEXT, STD_FONT_28);
+        lv_label_set_long_mode(t.name, LV_LABEL_LONG_DOT);
         lv_obj_set_pos(t.name, PAD_X, TOP_Y);
 
         t.chg = std_label(t.box, STD_EMDASH, COL_MUTE, STD_FONT_28);
@@ -115,7 +131,9 @@ void screen_pulse_apply_config() {
         if (!t.box) continue;
 
         const PulseMeta* m = app_config_pulse_meta(g_ui_cfg.pulse_slots[i]);
-        ui_label_set_text_safe(t.name, m ? m->name : g_ui_cfg.pulse_slots[i]);
+        const char* nm = m ? m->name : g_ui_cfg.pulse_slots[i];
+        fit_pulse_header(t, nm, STD_EMDASH);
+        ui_label_set_text_safe(t.name, nm);
         ui_label_set_text_safe(t.cat,  map_category_pl(m ? m->category : NULL));
 
         set_val_font(t, STD_EMDASH);
@@ -133,6 +151,7 @@ void screen_pulse_update(int slot, const AssetData& d) {
     if (!t.box) return;
 
     const PulseMeta* m = app_config_pulse_meta(g_ui_cfg.pulse_slots[slot]);
+    const char* nm = m ? m->name : g_ui_cfg.pulse_slots[slot];
     if (m) {
         ui_label_set_text_safe(t.name, m->name);
         ui_label_set_text_safe(t.cat,  map_category_pl(m->category));
@@ -147,6 +166,7 @@ void screen_pulse_update(int slot, const AssetData& d) {
         const float pct = isfinite(d.change_pct) ? d.change_pct : 0.0f;
         char cbuf[20];
         std_fmt_pct(cbuf, sizeof(cbuf), pct, 2);
+        fit_pulse_header(t, nm, cbuf);
         ui_label_set_text_safe(t.chg, cbuf);
         ui_set_color_safe(t.chg, std_change_color(pct));
         lv_obj_align(t.chg, LV_ALIGN_TOP_RIGHT, -PAD_X, TOP_Y);
@@ -154,6 +174,7 @@ void screen_pulse_update(int slot, const AssetData& d) {
         set_val_font(t, STD_EMDASH);
         ui_label_set_text_safe(t.val, STD_EMDASH);
 
+        fit_pulse_header(t, nm, STD_EMDASH);
         ui_label_set_text_safe(t.chg, STD_EMDASH);
         ui_set_color_safe(t.chg, COL_MUTE);
         lv_obj_align(t.chg, LV_ALIGN_TOP_RIGHT, -PAD_X, TOP_Y);

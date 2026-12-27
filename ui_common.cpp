@@ -4,6 +4,7 @@
 #include <cstring>
 #include "ui_common.h"
 #include "ui_std.h"
+#include "ui_overlay.h"
 #include "ui_poster.h"
 #include "app_config.h"
 
@@ -205,7 +206,7 @@ void ui_init() {
 static bool s_chrome_allowed = true;
 
 static void sync_chrome_for(ScreenIndex idx) {
-    if (!s_chrome_allowed) {
+    if (!s_chrome_allowed || ui_overlay_is_active() || ui_overlay_night_is_active()) {
         if (s_hdr_root)  lv_obj_add_flag(s_hdr_root, LV_OBJ_FLAG_HIDDEN);
         if (s_dots_root) lv_obj_add_flag(s_dots_root, LV_OBJ_FLAG_HIDDEN);
         std_chrome_set_prog_visible(false);
@@ -229,12 +230,15 @@ void ui_set_chrome_visible(bool visible) {
 }
 
 static void apply_header_for(ScreenIndex idx) {
+    if (!s_hdr_root) return;
     ui_label_set_text_safe(s_hdr_title, s_titles[idx]);
-    if (s_badges[idx][0]) {
-        ui_pill_set(s_hdr_badge, s_badges[idx], s_badge_col[idx], pill_bg_for(s_badge_col[idx]));
-        lv_obj_clear_flag(s_hdr_badge.box, LV_OBJ_FLAG_HIDDEN);
-    } else {
-        lv_obj_add_flag(s_hdr_badge.box, LV_OBJ_FLAG_HIDDEN);
+    if (s_hdr_badge.box) {
+        if (s_badges[idx][0]) {
+            ui_pill_set(s_hdr_badge, s_badges[idx], s_badge_col[idx], pill_bg_for(s_badge_col[idx]));
+            lv_obj_clear_flag(s_hdr_badge.box, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(s_hdr_badge.box, LV_OBJ_FLAG_HIDDEN);
+        }
     }
 }
 

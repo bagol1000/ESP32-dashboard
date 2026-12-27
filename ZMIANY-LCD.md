@@ -44,14 +44,14 @@ Wszystkie 9 ekranów używają pełnej szerokości `820 × 306` (`y = 0..305`) n
 1. **Macro (`screen_macro.cpp`):**
    - **VIX:** firmware nie pobiera 40-punktowej serii historycznej VIX — zamiast sztucznego wykresu liniowego wyświetlany jest uczciwy 3-strefowy pasek reżimu (`Spokojnie < 20` / `Nerwowo 20–30` / `Panika ≥ 30`) ze znacznikiem pozycji (z nieliniową skalą `vixScalePos()` z `ui_math.h`).
    - **Crypto Fear & Greed:** firmware udostępnia `value`, `yesterday` i `week_ago` (bez 7 pojedynczych słupków dziennych) — zamiast 7 sztucznych słupków z `Lcd.dc.html` w dolnej linii wyświetlana jest etykieta `Wczoraj X · 7D Y`.
-   - Rozmiar VIX to `108 px` (zamiast `104 px`), etykiety nagłówków `24 px` (zamiast `26 px`), łuk F&G `260×260` (pełny półokrąg 180°–360° ze skonsolidowanym fontem `84 px`).
+   - Rozmiar VIX to `108 px` (zamiast `104 px`), etykiety nagłówków `28 px` (zamiast `26 px`), łuk F&G `260×260` (pełny półokrąg 180°–360° ze skonsolidowanym fontem `84 px`).
 2. **Kalendarz (`screen_calendar.cpp`):**
    - 4 wiersze po `74 px` w `y = 6..302`; prognozy z API są normalizowane na polski zapis (przecinek dziesiętny i uniksowy minus `−`).
    - Przy aktywnym alercie makro (cały wiersz w kolorze `#D8200F`, tekst `#FFFFFF`): nieaktywny kwadracik impact używa pre-miksowanego nieprzezroczystego `#E8796F` (zamiast `rgba(255,255,255,0.4)`), a dzielniki bezpośrednio nad i pod wierszem alertu są chowane.
    - Zachowano istniejącą logikę okna przesuwnego (1 minione + 3 nadchodzące), tryb tygodnia (fallback `Pn 14:30`) i komunikaty pustego stanu z aktualną sesją US po polsku.
 3. **Movers (`screen_movers.cpp`):**
    - Zachowano Top 3 zyskujące / Top 3 tracące z bieżącego bufora NASDAQ (`src >= 3`), bez przełącznika liczby wierszy i bez sztucznego paska gdy brak danych.
-   - Etykieta `^NDX` (`screen_movers_update_index()`) pozostaje no-op (brak w `Lcd.dc.html`).
+   - Etykieta `^NDX` (`screen_movers_set_index()`) pozostaje no-op (brak w `Lcd.dc.html`).
    - Wiersze używają `36 px Bold` (symbol i `%`) oraz `24 px` (cena `$`, wyrównana do linii bazowej).
 4. **Heatmapa (`screen_heatmap.cpp`):**
    - Domyślny układ 8×4 dla 28 spółek NASDAQ (4 szerokie kafelki `span 2` na indeksach `0, 1, 26, 27` z fontami `36B`/`28`, 24 kafelki `1×1` z fontami `24`/`20N`), z kolorami liczonymi w `std_oklab_mix()` na bazie `COL_HEAT_BASE` i `COL_UP_RAW`/`COL_DOWN_RAW`.
@@ -67,7 +67,7 @@ Wszystkie 9 ekranów używają pełnej szerokości `820 × 306` (`y = 0..305`) n
 7. **Earnings (`screen_earnings.cpp`):**
    - Do 5 wierszy w `306 px` (`32 px` SemiBold), polskie dni względne (`dziś` / `jutro` w `COL_ACCENT`, `za N dni`), sesja (`BMO`/`AMC`), formaty EPS i REV po polsku oraz polski stan pusty (`Bez raportów przez N dni`).
 8. **Portfel (`screen_portfolio.cpp`):**
-   - Lewa kolumna `330 px` (`Portfel`, łączna wartość `$`, łączny P/L `$` i `%`, dolna linia `Dziś +$...`), prawa kolumna `438 px` obsługuje do **8 pozycji** (zgodnie z limitem firmware) z adaptacyjną wysokością wiersza i fontem (`1–4` poz.: `32 px` / `72 px`; `5–6` poz.: `28 px` / `49 px`; `7–8` poz.: `24 px` / `36 px`).
+   - Lewa kolumna `330 px` (`Portfel`, łączna wartość `$`, łączny P/L `$` i `%`, dolna linia `Dziś +$...`), prawa kolumna `438 px` obsługuje do **8 pozycji** (zgodnie z limitem firmware) z adaptacyjną wysokością wiersza i fontem (`1–4` poz.: `32 px` / `72 px`; `5–6` poz.: `28 px` / `58–48 px`; `7–8` poz.: `24 px` / `41–36 px`).
    - Zachowano istniejącą matematykę i sortowanie firmware'u (bez zmyślania przeliczeń FX).
 9. **News (`screen_news.cpp`):**
    - 3 lub 4 wiersze (`32 px` lub `28 px`), po lewej polski czas (`4 min`, `1 h`, `teraz`) w `COL_ACCENT`, po prawej nagłówek zawijany do 2 linii (`LV_LABEL_LONG_DOT`, zwężony odstęp między liniami `text_line_space = -5/-3`, żeby 4 wiersze po 2 linie pewnie mieściły się w `306 px`).

@@ -26,10 +26,10 @@ static const lv_coord_t COL_DIV_H  = 224;   // 68..291
 static const lv_coord_t ROW_Y0     = 76;
 static const lv_coord_t ROW_STEP   = 74;    // 76, 150, 224
 
-static const lv_coord_t SYM_W      = 114;   // col_x .. col_x + 114
-static const lv_coord_t PRICE_W    = 92;    // right-aligned at col_x + 206
-static const lv_coord_t PCT_X_OFS  = 210;   // col_x + 210 .. col_x + 356
-static const lv_coord_t PCT_W      = 146;
+static const lv_coord_t SYM_W      = 132;   // col_x .. col_x + 132 (fits CMCSA/GOOGL cleanly)
+static const lv_coord_t PRICE_W    = 72;    // right-aligned at col_x + 204
+static const lv_coord_t PCT_X_OFS  = 206;   // col_x + 206 .. col_x + 356
+static const lv_coord_t PCT_W      = 150;
 
 struct MoverRow {
     lv_obj_t* sym;
@@ -78,11 +78,13 @@ static void create_column(lv_obj_t* parent, lv_coord_t col_x, int first_row) {
         row.price = std_label(parent, "", COL_MUTE, STD_FONT_24);
         lv_obj_set_pos(row.price, col_x + SYM_W, row_y + price_y_ofs);
         lv_obj_set_width(row.price, PRICE_W);
+        lv_label_set_long_mode(row.price, LV_LABEL_LONG_CLIP);
         lv_obj_set_style_text_align(row.price, LV_TEXT_ALIGN_RIGHT, 0);
 
         row.chg = std_label(parent, "", COL_MUTE, STD_FONT_36B);
         lv_obj_set_pos(row.chg, col_x + PCT_X_OFS, row_y);
         lv_obj_set_width(row.chg, PCT_W);
+        lv_label_set_long_mode(row.chg, LV_LABEL_LONG_CLIP);
         lv_obj_set_style_text_align(row.chg, LV_TEXT_ALIGN_RIGHT, 0);
     }
 }
@@ -195,6 +197,9 @@ static void update_row(MoverRow& r, const AssetData* a) {
 
     char cbuf[16];
     std_fmt_pct(cbuf, sizeof(cbuf), a->change_pct, 2);
+    const float ap = fabsf(a->change_pct);
+    const lv_font_t* cf = (ap >= 100.0f) ? STD_FONT_28 : (ap >= 10.0f) ? STD_FONT_32 : STD_FONT_36B;
+    if (lv_obj_get_style_text_font(r.chg, 0) != cf) lv_obj_set_style_text_font(r.chg, cf, 0);
     ui_label_set_text_safe(r.chg, cbuf);
     ui_set_color_safe(r.chg, std_change_color(a->change_pct));
 }

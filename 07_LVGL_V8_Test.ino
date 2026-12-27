@@ -939,6 +939,7 @@ static void show_active_overlay(const OverlayCmd& ovl) {
         ui_overlay_clear_night();
         s_night_ambient_shown = false;
         s_night_clock_min = -1;
+        ui_set_chrome_visible(g_ui_cfg.ui_style != UI_STYLE_POSTER);
     }
     if (g_ui_cfg.ui_style == UI_STYLE_POSTER) {
         ui_overlay_clear();

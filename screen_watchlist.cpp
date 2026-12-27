@@ -14,20 +14,44 @@
 static const unsigned long FLASH_MS = 900;
 
 struct Tile {
-    lv_obj_t*     box;
-    lv_obj_t*     accent;       // 7 px top accent bar shown in cards style
-    lv_obj_t*     symbol;
-    lv_obj_t*     change;       // clean right-aligned colored % (no pill box)
-    lv_obj_t*     price;        // bold tabular Polish-formatted price
-    lv_obj_t*     spark;        // PSRAM lv_canvas (3 px line or mini-candles)
-    lv_coord_t    pad_x;
-    lv_coord_t    top_y;
-    int           last_dir;     // +1 / -1 / 0 from latest quote
-    bool          has_quote;
-    float         last_price;
-    unsigned long flash_until_ms;
-    bool          flashing;
+    lv_obj_t*        box;
+    lv_obj_t*        accent;       // 7 px top accent bar shown in cards style
+    lv_obj_t*        symbol;
+    lv_obj_t*        change;       // clean right-aligned colored % (no pill box)
+    lv_obj_t*        price;        // bold tabular Polish-formatted price
+    lv_obj_t*        spark;        // PSRAM lv_canvas (3 px line or mini-candles)
+    lv_coord_t       inner_w;
+    lv_coord_t       pad_x;
+    lv_coord_t       top_y;
+    const lv_font_t* chg_font;
+    lv_coord_t       chg_ls;
+    int              last_dir;     // +1 / -1 / 0 from latest quote
+    bool             has_quote;
+    float            last_price;
+    unsigned long    flash_until_ms;
+    bool             flashing;
 };
+
+static bool is_caps54_safe(const char* s) {
+    if (!s || !s[0]) return false;
+    for (const char* p = s; *p; p++) {
+        const char c = *p;
+        const bool ok = (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                        c == ' ' || c == '$' || c == '%' || c == '+' ||
+                        c == ',' || c == '-' || c == '.';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+static void fit_symbol_width(Tile& t, const char* chg_txt) {
+    if (!t.symbol || !t.chg_font || t.inner_w <= 0) return;
+    const lv_coord_t cw = lv_txt_get_width(chg_txt ? chg_txt : "", strlen(chg_txt ? chg_txt : ""),
+                                           t.chg_font, t.chg_ls, LV_TEXT_FLAG_NONE);
+    lv_coord_t sw = t.inner_w - cw - 6;
+    if (sw < 36) sw = 36;
+    lv_obj_set_width(t.symbol, sw);
+}
 
 static lv_obj_t* s_cont = NULL;
 static Tile      s_tiles[WL_MAX];
@@ -130,7 +154,7 @@ void screen_watchlist_apply_config() {
     } else {                               // 4x2
         f_sym      = STD_FONT_24;
         f_price    = STD_FONT_36N;
-        pad_x      = 12;
+        pad_x      = 10;
         top_y      = cards ? 14 : 10;
         sym_step   = 26;
         price_step = 39;
@@ -162,8 +186,11 @@ void screen_watchlist_apply_config() {
         const lv_coord_t w = (col == cols - 1) ? (STD_SCREEN_W  - pad_outer - x) : base_w;
         const lv_coord_t h = (row == rows - 1) ? (STD_CONTENT_H - pad_outer - y) : base_h;
 
-        t.pad_x = pad_x;
-        t.top_y = top_y;
+        t.inner_w  = w - 2 * pad_x;
+        t.pad_x    = pad_x;
+        t.top_y    = top_y;
+        t.chg_font = f_sym;
+        t.chg_ls   = (cols == 4) ? -1 : 0;
 
         lv_obj_set_pos(t.box, x, y);
         lv_obj_set_size(t.box, w, h);
@@ -183,15 +210,21 @@ void screen_watchlist_apply_config() {
             }
         }
 
-        lv_obj_set_style_text_font(t.symbol, f_sym, 0);
+        const char* sym_str = g_ui_cfg.wl[i].symbol;
+        const lv_font_t* sf_actual = (f_sym == STD_FONT_54 && !is_caps54_safe(sym_str)) ? STD_FONT_36B : f_sym;
+        lv_obj_set_style_text_font(t.symbol, sf_actual, 0);
+        lv_obj_set_style_text_letter_space(t.symbol, t.chg_ls, 0);
+        lv_label_set_long_mode(t.symbol, LV_LABEL_LONG_DOT);
         lv_obj_set_pos(t.symbol, pad_x, top_y);
         ui_set_color_safe(t.symbol, COL_TEXT);
-        ui_label_set_text_safe(t.symbol, g_ui_cfg.wl[i].symbol);
+        ui_label_set_text_safe(t.symbol, sym_str);
 
         lv_obj_set_style_text_font(t.change, f_sym, 0);
+        lv_obj_set_style_text_letter_space(t.change, t.chg_ls, 0);
         ui_label_set_text_safe(t.change, STD_EMDASH);
         ui_set_color_safe(t.change, COL_MUTE);
         lv_obj_align(t.change, LV_ALIGN_TOP_RIGHT, -pad_x, top_y);
+        fit_symbol_width(t, STD_EMDASH);
 
         const lv_coord_t price_y = top_y + sym_step;
         lv_obj_set_style_text_font(t.price, f_price, 0);
@@ -235,6 +268,7 @@ void screen_watchlist_update(int idx, float price, float change_pct) {
         ui_label_set_text_safe(t.change, cb);
         ui_set_color_safe(t.change, col);
         lv_obj_align(t.change, LV_ALIGN_TOP_RIGHT, -t.pad_x, t.top_y);
+        fit_symbol_width(t, cb);
         if (t.accent) ui_set_bg_color_safe(t.accent, (pct > 0.0f) ? COL_UP : (pct < 0.0f) ? COL_DOWN : COL_LINE);
 
         t.has_quote = true;
@@ -243,6 +277,7 @@ void screen_watchlist_update(int idx, float price, float change_pct) {
         ui_label_set_text_safe(t.change, STD_EMDASH);
         ui_set_color_safe(t.change, COL_MUTE);
         lv_obj_align(t.change, LV_ALIGN_TOP_RIGHT, -t.pad_x, t.top_y);
+        fit_symbol_width(t, STD_EMDASH);
         if (t.accent) ui_set_bg_color_safe(t.accent, COL_LINE);
         t.has_quote = false;
         t.last_dir  = 0;
