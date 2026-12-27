@@ -90,7 +90,7 @@ on the local network: `http://finboard.local` (mDNS) or the IP printed on the se
 ```json
 {
   "brightness": 255, "rotation_sec": 15, "auto_rotate": true,
-  "theme": "neon", "light_mode": false, "transition": "slide", "orientation": 90,
+  "theme": "neon", "light_mode": false, "ui_style": "standard", "transition": "slide", "orientation": 90,
   "custom_colors": {"up": "#00E07A", "down": "#FF4757", "accent": "#F5B041"},
   "screens": {"watchlist": true, "macro": true, "calendar": true, "movers": true, "heatmap": true, "chart": true},
   "watchlist_layout": {"density": 0, "style": "grid", "chart_type": "sparkline"},
@@ -112,6 +112,7 @@ on the local network: `http://finboard.local` (mDNS) or the IP printed on the se
 - `chart.interval`: `1m` `5m` `15m` `30m` `1h` `1d`; `ema9`, `ema20`, `rsi14`, `volume`: booleans.
 - `theme`: `neon` `classic` `colorblind` `custom` (with `custom_colors`: `up`, `down`, `accent` as `#RRGGBB`),
   `light_mode`: `false` (dark) / `true` (light) — the device restarts to apply a new theme, custom palette or mode.
+- `ui_style`: `"standard"` (default) / `"poster"` — switches live without rebooting; in poster mode, light mode, themes and `slide` transitions are disabled while preserving their saved values.
 - `orientation`: `90` / `270` — flips the display 180° live without rebooting.
 - `transition`: `slide` `none`. `brightness`: `51..255` (app scales `0%..100%` onto `20%..100%` PWM; `standby` turns backlight off to `0`).
 - Changes apply within a second or two; a new watchlist or interval refetches the data.

@@ -29,7 +29,7 @@ static const size_t HTTP_BODY_CAP = 524288;  // 512 KB PSRAM scratch buffer (cov
 static char*        s_http_buf    = NULL;
 static unsigned long s_last_yahoo_ms = 0;
 
-static CandleSeries      s_cache[WL_MAX];
+static CandleSeries*     s_cache = NULL;            // WL_MAX entries in PSRAM (~12.5 KB)
 static unsigned long     s_due[WL_MAX];             // millis() when the series is due again
 static SemaphoreHandle_t s_mux = NULL;
 
@@ -40,32 +40,40 @@ static char    s_interval[4] = "5m";
 
 // Scratch for parsing (only the data task fetches, so static is safe)
 #define CANDLE_TMP_MAX 120
-static Candle   s_tmp[CANDLE_TMP_MAX];
-static uint32_t s_tmp_t[CANDLE_TMP_MAX];
+static Candle*   s_tmp   = NULL;
+static uint32_t* s_tmp_t = NULL;
+
+static bool ensure_candle_buffers() {
+    if (!s_cache) s_cache = (CandleSeries*)heap_caps_calloc(WL_MAX, sizeof(CandleSeries), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_tmp)   s_tmp   = (Candle*)heap_caps_calloc(CANDLE_TMP_MAX, sizeof(Candle), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_tmp_t) s_tmp_t = (uint32_t*)heap_caps_calloc(CANDLE_TMP_MAX, sizeof(uint32_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return s_cache && s_tmp && s_tmp_t;
+}
 
 void fetch_candles_init() {
     if (!s_mux) s_mux = xSemaphoreCreateMutex();
     if (!s_http_buf) s_http_buf = (char*)heap_caps_malloc(HTTP_BODY_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    memset(s_cache, 0, sizeof(s_cache));
+    if (ensure_candle_buffers()) memset(s_cache, 0, sizeof(CandleSeries) * WL_MAX);
 }
 
 void fetch_candles_configure(const AppSettings& cfg) {
-    if (!s_mux) return;
+    if (!s_mux || !ensure_candle_buffers()) return;
     xSemaphoreTake(s_mux, portMAX_DELAY);
 
+    const size_t cache_bytes = sizeof(CandleSeries) * WL_MAX;
     const unsigned long now = millis();
     const bool same_interval = (s_wl_count > 0 && strcmp(s_interval, cfg.interval) == 0);
-    CandleSeries* prev_cache = same_interval ? (CandleSeries*)ps_malloc(sizeof(s_cache)) : NULL;
+    CandleSeries* prev_cache = same_interval ? (CandleSeries*)ps_malloc(cache_bytes) : NULL;
 
     if (prev_cache) {
         WlEntry       prev_wl[WL_MAX];
         unsigned long prev_due[WL_MAX];
         const int     prev_cnt = s_wl_count;
-        memcpy(prev_cache, s_cache, sizeof(s_cache));
+        memcpy(prev_cache, s_cache, cache_bytes);
         memcpy(prev_wl, s_wl, sizeof(s_wl));
         memcpy(prev_due, s_due, sizeof(s_due));
 
-        memset(s_cache, 0, sizeof(s_cache));
+        memset(s_cache, 0, cache_bytes);
         s_wl_count = cfg.wl_count;
         memcpy(s_wl, cfg.wl, sizeof(s_wl));
 
@@ -90,7 +98,7 @@ void fetch_candles_configure(const AppSettings& cfg) {
         }
         free(prev_cache);
     } else {
-        memset(s_cache, 0, sizeof(s_cache));
+        memset(s_cache, 0, cache_bytes);
         s_wl_count = cfg.wl_count;
         memcpy(s_wl, cfg.wl, sizeof(s_wl));
         strncpy(s_interval, cfg.interval, sizeof(s_interval) - 1);
@@ -110,7 +118,7 @@ void fetch_candles_mark_all_due() {
 }
 
 bool get_cached_candles(int idx, CandleSeries& out) {
-    if (idx < 0 || idx >= WL_MAX || !s_mux) return false;
+    if (idx < 0 || idx >= WL_MAX || !s_mux || !s_cache) return false;
     xSemaphoreTake(s_mux, portMAX_DELAY);
     out = s_cache[idx];
     xSemaphoreGive(s_mux);
@@ -118,7 +126,7 @@ bool get_cached_candles(int idx, CandleSeries& out) {
 }
 
 bool fetch_candles_is_valid(int idx) {
-    if (idx < 0 || idx >= WL_MAX || !s_mux) return false;
+    if (idx < 0 || idx >= WL_MAX || !s_mux || !s_cache) return false;
     xSemaphoreTake(s_mux, portMAX_DELAY);
     const bool ok = s_cache[idx].valid;
     xSemaphoreGive(s_mux);
@@ -391,7 +399,7 @@ static FetchResult fetch_yahoo(int idx) {
 }
 
 FetchResult fetch_candles(int idx) {
-    if (idx < 0 || idx >= s_wl_count) return FETCH_API_ERR;
+    if (idx < 0 || idx >= s_wl_count || !ensure_candle_buffers()) return FETCH_API_ERR;
     if (WiFi.status() != WL_CONNECTED) return FETCH_NO_WIFI;
 
     FetchResult r = (s_wl[idx].kind == KIND_CRYPTO) ? fetch_binance(idx) : fetch_yahoo(idx);

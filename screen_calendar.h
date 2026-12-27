@@ -10,4 +10,4 @@ lv_obj_t* screen_calendar_create();
 // falls back to upcoming events this week when today has none.
 // Returns the number of displayed events (0 if none). Call again every minute so
 // the "next" highlight, countdown, past dimming and day change stay current.
-int screen_calendar_update(const CalendarEvent* events, int count, CalendarState state);
+int screen_calendar_update(const CalendarEvent* events, int count, CalendarState state, bool alert_red = false);

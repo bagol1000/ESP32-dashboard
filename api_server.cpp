@@ -3,7 +3,9 @@
 #include <WebServer.h>
 #include <ESPmDNS.h>
 #include <ArduinoJson.h>
+#include <cmath>
 #include <cstring>
+#include "esp_heap_caps.h"
 #include "api_server.h"
 #include "app_config.h"
 #include "runtime_state.h"
@@ -11,6 +13,24 @@
 
 static WebServer s_server(API_PORT);
 static bool      s_restart_pending = false;
+
+// Route API JSON documents, scratch config, and HTTP response serialization into PSRAM
+// (~5 MB free) so /api/v1/config (~8 KB JSON) never competes with mbedTLS internal SRAM.
+struct ApiPsramAllocator : ArduinoJson::Allocator {
+    void* allocate(size_t size) override {
+        void* p = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        return p ? p : malloc(size);
+    }
+    void deallocate(void* ptr) override { free(ptr); }
+    void* reallocate(void* ptr, size_t new_size) override {
+        void* p = heap_caps_realloc(ptr, new_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        return p ? p : realloc(ptr, new_size);
+    }
+};
+static ApiPsramAllocator s_api_alloc;
+static const size_t      API_JSON_CAP = 12288;
+static char*             s_api_buf    = NULL;
+static AppSettings*      s_api_cfg    = NULL;
 
 // ---------------------------------------------------------------- helpers
 
@@ -21,14 +41,23 @@ static void add_cors() {
 }
 
 static void send_json(int code, JsonDocument& doc) {
-    String out;
-    serializeJson(doc, out);
+    if (!s_api_buf) s_api_buf = (char*)heap_caps_malloc(API_JSON_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     add_cors();
-    s_server.send(code, "application/json", out);
+    if (s_api_buf) {
+        const size_t len = serializeJson(doc, s_api_buf, API_JSON_CAP - 1);
+        s_api_buf[len] = '\0';
+        s_server.setContentLength(len);
+        s_server.send(code, "application/json", "");
+        s_server.sendContent(s_api_buf, len);
+    } else {
+        String out;
+        serializeJson(doc, out);
+        s_server.send(code, "application/json", out);
+    }
 }
 
 static void send_error(int code, const char* msg) {
-    JsonDocument doc;
+    JsonDocument doc(&s_api_alloc);
     doc["error"] = msg;
     send_json(code, doc);
 }
@@ -69,6 +98,22 @@ static void fmt_hex_rgb(uint32_t rgb, char* buf, size_t sz) {
     snprintf(buf, sz, "#%06lX", (unsigned long)(rgb & 0xFFFFFFU));
 }
 
+static void fmt_hhmm(uint16_t mins, char* buf, size_t sz) {
+    const uint16_t m = (mins < 1440) ? mins : 0;
+    snprintf(buf, sz, "%02u:%02u", (unsigned)(m / 60), (unsigned)(m % 60));
+}
+
+static bool parse_hhmm(const char* s, uint16_t& out) {
+    if (!s || strlen(s) != 5 || s[2] != ':') return false;
+    if (s[0] < '0' || s[0] > '9' || s[1] < '0' || s[1] > '9' ||
+        s[3] < '0' || s[3] > '9' || s[4] < '0' || s[4] > '9') return false;
+    const int hh = (s[0] - '0') * 10 + (s[1] - '0');
+    const int mm = (s[3] - '0') * 10 + (s[4] - '0');
+    if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return false;
+    out = (uint16_t)(hh * 60 + mm);
+    return true;
+}
+
 // ---------------------------------------------------------------- JSON <-> settings
 
 static void config_to_json(const AppSettings& c, JsonDocument& doc) {
@@ -77,6 +122,7 @@ static void config_to_json(const AppSettings& c, JsonDocument& doc) {
     doc["auto_rotate"]  = c.auto_rotate != 0;
     doc["theme"]        = APP_THEMES[c.theme < THEME_COUNT ? c.theme : 0];
     doc["light_mode"]   = c.light_mode != 0;
+    doc["ui_style"]     = APP_UI_STYLES[c.ui_style < UI_STYLE_COUNT ? c.ui_style : UI_STYLE_STANDARD];
     doc["transition"]   = APP_TRANSITIONS[c.transition < TRANS_COUNT ? c.transition : 0];
     doc["orientation"]  = c.orientation;
 
@@ -87,7 +133,7 @@ static void config_to_json(const AppSettings& c, JsonDocument& doc) {
     fmt_hex_rgb(c.custom_accent, hex, sizeof(hex)); cc["accent"] = hex;
 
     JsonObject screens = doc["screens"].to<JsonObject>();
-    for (int i = 0; i < SCR_COUNT; i++) screens[APP_SCREEN_NAMES[i]] = (c.active_mask & (1 << i)) != 0;
+    for (int i = 0; i < SCR_COUNT; i++) screens[APP_SCREEN_NAMES[i]] = app_config_screen_enabled(c, (ScreenIndex)i);
 
     JsonObject chart = doc["chart"].to<JsonObject>();
     chart["interval"]  = c.interval;
@@ -102,6 +148,79 @@ static void config_to_json(const AppSettings& c, JsonDocument& doc) {
     wll["style"]      = APP_WL_STYLES[c.wl_style < WL_STYLE_COUNT ? c.wl_style : 0];
     wll["chart_type"] = APP_WL_CHART_TYPES[c.wl_chart_type < WL_CHART_COUNT ? c.wl_chart_type : 0];
 
+    JsonObject nm = doc["night_mode"].to<JsonObject>();
+    char tbuf[8];
+    nm["enabled"]   = c.night_enabled != 0;
+    fmt_hhmm(c.night_start_min, tbuf, sizeof(tbuf)); nm["start"] = tbuf;
+    fmt_hhmm(c.night_end_min,   tbuf, sizeof(tbuf)); nm["end"]   = tbuf;
+    nm["behavior"]  = APP_NIGHT_BEHAVIORS[c.night_behavior < NIGHT_BEHAVIOR_COUNT ? c.night_behavior : NIGHT_AMBIENT];
+    nm["dim_level"] = c.night_dim_pct;
+    JsonArray nsyms = nm["ambient_symbols"].to<JsonArray>();
+    for (int i = 0; i < c.night_sym_count && i < 2; i++) {
+        if (c.night_syms[i][0]) nsyms.add(c.night_syms[i]);
+    }
+
+    JsonObject mac = doc["macro"].to<JsonObject>();
+    mac["vix_jitter"] = c.vix_jitter != 0;
+
+    JsonObject sd = doc["screen_dwell"].to<JsonObject>();
+    for (int i = 0; i < SCR_COUNT; i++) sd[APP_SCREEN_NAMES[i]] = app_config_screen_dwell(c, (ScreenIndex)i);
+
+    JsonObject sk = doc["smart_skip"].to<JsonObject>();
+    sk["enabled"]                 = c.smart_skip_enabled != 0;
+    sk["movers_outside_session"]  = (c.smart_skip_flags & SKIP_FLAG_MOVERS_CLOSED) != 0;
+    sk["heatmap_outside_session"] = (c.smart_skip_flags & SKIP_FLAG_HEATMAP_CLOSED) != 0;
+    sk["empty_calendar"]          = (c.smart_skip_flags & SKIP_FLAG_EMPTY_CALENDAR) != 0;
+    sk["skip_stale"]              = (c.smart_skip_flags & SKIP_FLAG_STALE_DATA) != 0;
+
+    JsonObject bm = doc["big_mover"].to<JsonObject>();
+    bm["enabled"]            = c.bm_enabled != 0;
+    bm["threshold_pct"]      = c.bm_threshold_pct;
+    bm["duration_sec"]       = c.bm_duration_sec;
+    bm["interrupt_rotation"] = c.bm_interrupt != 0;
+
+    JsonArray pa = doc["price_alerts"].to<JsonArray>();
+    for (int i = 0; i < c.alert_count && i < PRICE_ALERTS_MAX; i++) {
+        JsonObject e = pa.add<JsonObject>();
+        e["symbol"]    = c.alerts[i].symbol;
+        e["direction"] = APP_ALERT_DIRS[c.alerts[i].dir < ALERT_DIR_COUNT ? c.alerts[i].dir : 0];
+        e["target"]    = c.alerts[i].target;
+        e["enabled"]   = c.alerts[i].enabled != 0;
+    }
+
+    JsonArray ps = doc["pulse_slots"].to<JsonArray>();
+    for (int i = 0; i < PULSE_SLOTS; i++) ps.add(c.pulse_slots[i]);
+
+    JsonObject ca = doc["macro_alert"].to<JsonObject>();
+    ca["enabled"]   = c.cal_alert_enabled != 0;
+    ca["mode"]      = APP_CAL_ALERT_MODES[c.cal_alert_mode < CAL_ALERT_MODE_COUNT ? c.cal_alert_mode : 0];
+    ca["lead_min"]  = c.cal_alert_lead_min;
+    ca["high_only"] = c.cal_alert_high_only != 0;
+
+    JsonObject ea = doc["earnings"].to<JsonObject>();
+    ea["days_before"] = c.earn_days_before;
+    JsonArray ec = ea["custom_symbols"].to<JsonArray>();
+    for (int i = 0; i < c.earn_custom_count && i < EARN_CUSTOM_MAX; i++) {
+        if (c.earn_custom[i][0]) ec.add(c.earn_custom[i]);
+    }
+
+    JsonArray pf = doc["portfolio"].to<JsonArray>();
+    for (int i = 0; i < c.port_count && i < PORT_MAX; i++) {
+        JsonObject e = pf.add<JsonObject>();
+        e["symbol"]   = c.port[i].symbol;
+        e["type"]     = c.port[i].kind == KIND_CRYPTO ? "crypto" : "stock";
+        e["qty"]      = c.port[i].qty;
+        e["avg_cost"] = c.port[i].avg_cost;
+    }
+
+    JsonObject nw = doc["news"].to<JsonObject>();
+    JsonArray nc = nw["categories"].to<JsonArray>();
+    if (c.news_cats & NEWS_CAT_GENERAL) nc.add("General");
+    if (c.news_cats & NEWS_CAT_CRYPTO)  nc.add("Crypto");
+    if (c.news_cats & NEWS_CAT_FOREX)   nc.add("Forex");
+    if (c.news_cats & NEWS_CAT_MERGER)  nc.add("Merger");
+    nw["count"] = c.news_count;
+
     JsonArray wl = doc["watchlist"].to<JsonArray>();
     for (int i = 0; i < c.wl_count; i++) {
         JsonObject e = wl.add<JsonObject>();
@@ -115,6 +234,8 @@ static void config_to_json(const AppSettings& c, JsonDocument& doc) {
     for (int i = 0; i < APP_INTERVAL_COUNT; i++) a.add(APP_INTERVALS[i]);
     a = opt["themes"].to<JsonArray>();
     for (int i = 0; i < THEME_COUNT; i++) a.add(APP_THEMES[i]);
+    a = opt["ui_styles"].to<JsonArray>();
+    for (int i = 0; i < UI_STYLE_COUNT; i++) a.add(APP_UI_STYLES[i]);
     a = opt["transitions"].to<JsonArray>();
     for (int i = 0; i < TRANS_COUNT; i++) a.add(APP_TRANSITIONS[i]);
     a = opt["watchlist_densities"].to<JsonArray>();
@@ -157,6 +278,10 @@ static const char* json_to_config(JsonDocument& doc, AppSettings& c) {
         if (!doc["light_mode"].is<bool>()) return "light_mode must be true or false";
         c.light_mode = doc["light_mode"].as<bool>() ? 1 : 0;
     }
+    if (!doc["ui_style"].isNull()) {
+        const int i = index_of(APP_UI_STYLES, UI_STYLE_COUNT, doc["ui_style"] | "");
+        c.ui_style = (i >= 0) ? (uint8_t)i : UI_STYLE_STANDARD;
+    }
     if (!doc["transition"].isNull()) {
         const int i = index_of(APP_TRANSITIONS, TRANS_COUNT, doc["transition"] | "");
         if (i < 0) return "unknown transition";
@@ -184,8 +309,7 @@ static const char* json_to_config(JsonDocument& doc, AppSettings& c) {
             const int i = index_of(APP_SCREEN_NAMES, SCR_COUNT, kv.key().c_str());
             if (i < 0) return "unknown screen name";
             if (!kv.value().is<bool>()) return "screen values must be true or false";
-            if (kv.value().as<bool>()) c.active_mask |= (uint8_t)(1 << i);
-            else                       c.active_mask &= (uint8_t)~(1 << i);
+            app_config_set_screen_enabled(c, (ScreenIndex)i, kv.value().as<bool>());
         }
     }
     if (!doc["chart"].isNull()) {
@@ -250,6 +374,237 @@ static const char* json_to_config(JsonDocument& doc, AppSettings& c) {
         }
         c.wl_count = (uint8_t)n;
     }
+    if (!doc["night_mode"].isNull()) {
+        JsonObject nm = doc["night_mode"];
+        if (nm.isNull()) return "night_mode must be an object";
+        if (!nm["enabled"].isNull()) {
+            if (!nm["enabled"].is<bool>()) return "night_mode.enabled must be true or false";
+            c.night_enabled = nm["enabled"].as<bool>() ? 1 : 0;
+        }
+        if (!nm["start"].isNull()) {
+            if (!parse_hhmm(nm["start"] | "", c.night_start_min)) return "night_mode.start must be HH:MM";
+        }
+        if (!nm["end"].isNull()) {
+            if (!parse_hhmm(nm["end"] | "", c.night_end_min)) return "night_mode.end must be HH:MM";
+        }
+        if (!nm["behavior"].isNull()) {
+            const int i = index_of(APP_NIGHT_BEHAVIORS, NIGHT_BEHAVIOR_COUNT, nm["behavior"] | "");
+            if (i < 0) return "unknown night_mode.behavior";
+            c.night_behavior = (uint8_t)i;
+        }
+        if (!nm["dim_level"].isNull()) {
+            const int v = nm["dim_level"] | -1;
+            if (v < 5 || v > 30) return "night_mode.dim_level must be 5..30";
+            c.night_dim_pct = (uint8_t)v;
+        }
+        if (!nm["ambient_symbols"].isNull()) {
+            JsonArray arr = nm["ambient_symbols"];
+            if (arr.isNull()) return "night_mode.ambient_symbols must be an array";
+            int n = 0;
+            for (JsonVariant v : arr) {
+                if (n >= 2) break;
+                const char* s = v | "";
+                if (!s[0]) continue;
+                strncpy(c.night_syms[n], s, WL_SYMBOL_LEN - 1);
+                c.night_syms[n][WL_SYMBOL_LEN - 1] = '\0';
+                n++;
+            }
+            c.night_sym_count = (uint8_t)n;
+            for (int i = n; i < 2; i++) c.night_syms[i][0] = '\0';
+        }
+    }
+    if (!doc["macro"].isNull()) {
+        JsonObject mac = doc["macro"];
+        if (mac.isNull()) return "macro must be an object";
+        if (!mac["vix_jitter"].isNull()) {
+            if (!mac["vix_jitter"].is<bool>()) return "macro.vix_jitter must be true or false";
+            c.vix_jitter = mac["vix_jitter"].as<bool>() ? 1 : 0;
+        }
+    }
+    if (!doc["screen_dwell"].isNull()) {
+        JsonObject sd = doc["screen_dwell"];
+        if (sd.isNull()) return "screen_dwell must be an object";
+        for (JsonPair kv : sd) {
+            const int i = index_of(APP_SCREEN_NAMES, SCR_COUNT, kv.key().c_str());
+            if (i < 0) continue;
+            const int v = kv.value() | -1;
+            if (v < 5 || v > 120) return "screen_dwell values must be 5..120";
+            app_config_set_screen_dwell(c, (ScreenIndex)i, (uint8_t)v);
+        }
+    }
+    if (!doc["smart_skip"].isNull()) {
+        JsonObject sk = doc["smart_skip"];
+        if (sk.isNull()) return "smart_skip must be an object";
+        if (!sk["enabled"].isNull()) {
+            if (!sk["enabled"].is<bool>()) return "smart_skip.enabled must be true or false";
+            c.smart_skip_enabled = sk["enabled"].as<bool>() ? 1 : 0;
+        }
+        auto parse_skip = [&](const char* key, uint8_t bit) -> const char* {
+            if (sk[key].isNull()) return NULL;
+            if (!sk[key].is<bool>()) return "smart_skip rule flags must be true or false";
+            if (sk[key].as<bool>()) c.smart_skip_flags |= bit;
+            else                    c.smart_skip_flags &= (uint8_t)~bit;
+            return NULL;
+        };
+        const char* se = NULL;
+        if ((se = parse_skip("movers_outside_session",  SKIP_FLAG_MOVERS_CLOSED)))  return se;
+        if ((se = parse_skip("heatmap_outside_session", SKIP_FLAG_HEATMAP_CLOSED))) return se;
+        if ((se = parse_skip("empty_calendar",          SKIP_FLAG_EMPTY_CALENDAR))) return se;
+        if ((se = parse_skip("skip_stale",              SKIP_FLAG_STALE_DATA)))     return se;
+    }
+    if (!doc["big_mover"].isNull()) {
+        JsonObject bm = doc["big_mover"];
+        if (bm.isNull()) return "big_mover must be an object";
+        if (!bm["enabled"].isNull()) {
+            if (!bm["enabled"].is<bool>()) return "big_mover.enabled must be true or false";
+            c.bm_enabled = bm["enabled"].as<bool>() ? 1 : 0;
+        }
+        if (!bm["threshold_pct"].isNull()) {
+            const int v = bm["threshold_pct"] | -1;
+            if (v < 2 || v > 50) return "big_mover.threshold_pct must be 2..50";
+            c.bm_threshold_pct = (uint8_t)v;
+        }
+        if (!bm["duration_sec"].isNull()) {
+            const int v = bm["duration_sec"] | -1;
+            if (v < 5 || v > 60) return "big_mover.duration_sec must be 5..60";
+            c.bm_duration_sec = (uint8_t)v;
+        }
+        if (!bm["interrupt_rotation"].isNull()) {
+            if (!bm["interrupt_rotation"].is<bool>()) return "big_mover.interrupt_rotation must be true or false";
+            c.bm_interrupt = bm["interrupt_rotation"].as<bool>() ? 1 : 0;
+        }
+    }
+    if (!doc["price_alerts"].isNull()) {
+        JsonArray pa = doc["price_alerts"];
+        if (pa.isNull()) return "price_alerts must be an array";
+        int n = 0;
+        for (JsonVariant v : pa) {
+            if (n >= PRICE_ALERTS_MAX) break;
+            if (!v.is<JsonObject>()) return "price_alerts entries must be objects";
+            const char* sym = v["symbol"] | "";
+            if (!sym[0]) return "price_alerts.symbol required";
+            const int dir = index_of(APP_ALERT_DIRS, ALERT_DIR_COUNT, v["direction"] | "");
+            if (dir < 0) return "unknown price_alerts.direction";
+            const float tgt = v["target"] | 0.0f;
+            if (!(tgt > 0.0f)) return "price_alerts.target must be > 0";
+            PriceAlertRule& r = c.alerts[n];
+            memset(&r, 0, sizeof(r));
+            strncpy(r.symbol, sym, WL_SYMBOL_LEN - 1);
+            r.dir     = (uint8_t)dir;
+            r.target  = tgt;
+            r.enabled = v["enabled"].isNull() ? 1 : (v["enabled"].as<bool>() ? 1 : 0);
+            n++;
+        }
+        c.alert_count = (uint8_t)n;
+        for (int i = n; i < PRICE_ALERTS_MAX; i++) memset(&c.alerts[i], 0, sizeof(PriceAlertRule));
+    }
+    if (!doc["pulse_slots"].isNull()) {
+        JsonArray ps = doc["pulse_slots"];
+        if (ps.isNull() || ps.size() < 1) return "pulse_slots must be an array";
+        int n = 0;
+        for (JsonVariant v : ps) {
+            if (n >= PULSE_SLOTS) break;
+            const char* id = v | "";
+            if (!app_config_pulse_meta(id)) return "unknown pulse_slots instrument id";
+            strncpy(c.pulse_slots[n], id, sizeof(c.pulse_slots[n]) - 1);
+            c.pulse_slots[n][sizeof(c.pulse_slots[n]) - 1] = '\0';
+            n++;
+        }
+    }
+    if (!doc["macro_alert"].isNull()) {
+        JsonObject ca = doc["macro_alert"];
+        if (ca.isNull()) return "macro_alert must be an object";
+        if (!ca["enabled"].isNull()) {
+            if (!ca["enabled"].is<bool>()) return "macro_alert.enabled must be true or false";
+            c.cal_alert_enabled = ca["enabled"].as<bool>() ? 1 : 0;
+        }
+        if (!ca["mode"].isNull()) {
+            const int i = index_of(APP_CAL_ALERT_MODES, CAL_ALERT_MODE_COUNT, ca["mode"] | "");
+            if (i < 0) return "unknown macro_alert.mode";
+            c.cal_alert_mode = (uint8_t)i;
+        }
+        if (!ca["lead_min"].isNull()) {
+            const int v = ca["lead_min"] | -1;
+            if (v < 5 || v > 60) return "macro_alert.lead_min must be 5..60";
+            c.cal_alert_lead_min = (uint8_t)v;
+        }
+        if (!ca["high_only"].isNull()) {
+            if (!ca["high_only"].is<bool>()) return "macro_alert.high_only must be true or false";
+            c.cal_alert_high_only = ca["high_only"].as<bool>() ? 1 : 0;
+        }
+    }
+    if (!doc["earnings"].isNull()) {
+        JsonObject ea = doc["earnings"];
+        if (ea.isNull()) return "earnings must be an object";
+        if (!ea["days_before"].isNull()) {
+            const int v = ea["days_before"] | -1;
+            if (v < 1 || v > 30) return "earnings.days_before must be 1..30";
+            c.earn_days_before = (uint8_t)v;
+        }
+        if (!ea["custom_symbols"].isNull()) {
+            JsonArray arr = ea["custom_symbols"];
+            if (arr.isNull()) return "earnings.custom_symbols must be an array";
+            int n = 0;
+            for (JsonVariant v : arr) {
+                if (n >= EARN_CUSTOM_MAX) break;
+                const char* sym = v | "";
+                if (!sym[0]) continue;
+                strncpy(c.earn_custom[n], sym, WL_SYMBOL_LEN - 1);
+                c.earn_custom[n][WL_SYMBOL_LEN - 1] = '\0';
+                n++;
+            }
+            c.earn_custom_count = (uint8_t)n;
+            for (int i = n; i < EARN_CUSTOM_MAX; i++) c.earn_custom[i][0] = '\0';
+        }
+    }
+    if (!doc["portfolio"].isNull()) {
+        JsonArray pf = doc["portfolio"];
+        if (pf.isNull()) return "portfolio must be an array";
+        int n = 0;
+        for (JsonVariant v : pf) {
+            if (n >= PORT_MAX) break;
+            if (!v.is<JsonObject>()) return "portfolio entries must be objects";
+            const char* sym = v["symbol"] | "";
+            if (!sym[0]) return "portfolio.symbol required";
+            const char* type = v["type"] | "stock";
+            const bool is_c = strcmp(type, "crypto") == 0;
+            if (!is_c && strcmp(type, "stock") != 0) return "portfolio.type must be stock or crypto";
+            const float qty = v["qty"] | 0.0f;
+            const float cost = v["avg_cost"] | 0.0f;
+            if (!(qty > 0.0f) || !(cost > 0.0f)) return "portfolio qty and avg_cost must be > 0";
+            PortfolioPos& p = c.port[n];
+            memset(&p, 0, sizeof(p));
+            strncpy(p.symbol, sym, WL_SYMBOL_LEN - 1);
+            p.kind     = is_c ? KIND_CRYPTO : KIND_STOCK;
+            p.qty      = qty;
+            p.avg_cost = cost;
+            n++;
+        }
+        c.port_count = (uint8_t)n;
+        for (int i = n; i < PORT_MAX; i++) memset(&c.port[i], 0, sizeof(PortfolioPos));
+    }
+    if (!doc["news"].isNull()) {
+        JsonObject nw = doc["news"];
+        if (nw.isNull()) return "news must be an object";
+        if (!nw["categories"].isNull()) {
+            JsonArray arr = nw["categories"];
+            if (arr.isNull()) return "news.categories must be an array";
+            uint8_t mask = 0;
+            for (JsonVariant v : arr) {
+                const char* cat = v | "";
+                if (strcasecmp(cat, "general") == 0 || strcasecmp(cat, "tech") == 0) mask |= NEWS_CAT_GENERAL;
+                else if (strcasecmp(cat, "crypto") == 0) mask |= NEWS_CAT_CRYPTO;
+                else if (strcasecmp(cat, "forex") == 0)  mask |= NEWS_CAT_FOREX;
+                else if (strcasecmp(cat, "merger") == 0) mask |= NEWS_CAT_MERGER;
+            }
+            c.news_cats = mask ? mask : NEWS_CAT_GENERAL;
+        }
+        if (!nw["count"].isNull()) {
+            const int v = nw["count"] | -1;
+            if (v < 3 || v > 4) return "news.count must be 3 or 4";
+            c.news_count = (uint8_t)v;
+        }
+    }
     return NULL;
 }
 
@@ -257,7 +612,7 @@ static const char* json_to_config(JsonDocument& doc, AppSettings& c) {
 
 static void handle_info() {
     if (!authorized()) return;
-    JsonDocument doc;
+    JsonDocument doc(&s_api_alloc);
     doc["name"]       = FIRMWARE_NAME;
     doc["firmware"]   = FIRMWARE_VER;
     doc["api"]        = 1;
@@ -273,33 +628,35 @@ static void handle_info() {
 
 static void handle_get_config() {
     if (!authorized()) return;
-    AppSettings c;
-    app_config_get(c);
-    JsonDocument doc;
-    config_to_json(c, doc);
+    if (!s_api_cfg) s_api_cfg = (AppSettings*)heap_caps_calloc(1, sizeof(AppSettings), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_api_cfg) { send_error(503, "out of memory"); return; }
+    app_config_get(*s_api_cfg);
+    JsonDocument doc(&s_api_alloc);
+    config_to_json(*s_api_cfg, doc);
     send_json(200, doc);
 }
 
 static void handle_post_config() {
     if (!authorized()) return;
     if (!s_server.hasArg("plain")) { send_error(400, "missing JSON body"); return; }
+    if (!s_api_cfg) s_api_cfg = (AppSettings*)heap_caps_calloc(1, sizeof(AppSettings), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_api_cfg) { send_error(503, "out of memory"); return; }
 
-    JsonDocument in;
+    JsonDocument in(&s_api_alloc);
     if (deserializeJson(in, s_server.arg("plain"))) { send_error(400, "invalid JSON"); return; }
 
-    AppSettings c;
-    app_config_get(c);
-    const char* problem = json_to_config(in, c);
+    app_config_get(*s_api_cfg);
+    const char* problem = json_to_config(in, *s_api_cfg);
     if (problem) { send_error(400, problem); return; }
 
     char err[64];
-    if (!app_config_set(c, err, sizeof(err))) { send_error(400, err); return; }
+    if (!app_config_set(*s_api_cfg, err, sizeof(err))) { send_error(400, err); return; }
 
-    app_config_get(c);
-    JsonDocument out;
-    config_to_json(c, out);
+    app_config_get(*s_api_cfg);
+    JsonDocument out(&s_api_alloc);
+    config_to_json(*s_api_cfg, out);
     // colours are baked into the widgets when the UI is built, so a new theme/mode/custom palette needs a reboot
-    const bool restart = app_config_needs_reboot(c);
+    const bool restart = app_config_needs_reboot(*s_api_cfg);
     out["restarting"] = restart;
     send_json(200, out);
     if (restart) s_restart_pending = true;
@@ -311,7 +668,7 @@ static void handle_status() {
     runtime_get_status(st);
     const unsigned long now = millis();
 
-    JsonDocument doc;
+    JsonDocument doc(&s_api_alloc);
     const uint8_t scr = st.current_screen < SCR_COUNT ? st.current_screen : 0;
     doc["current_screen"]      = APP_SCREEN_NAMES[scr];
     doc["screen_index"]        = scr;
@@ -322,6 +679,7 @@ static void handle_status() {
     else
         doc["pinned"]          = nullptr;
     doc["standby"]             = st.standby;
+    doc["night_active"]        = st.night_active;
     doc["brightness_live"]     = st.brightness_live;
     doc["dwell_remaining_sec"] = st.dwell_remaining_sec;
     doc["chart_symbol"]        = st.chart_symbol;
@@ -333,6 +691,11 @@ static void handle_status() {
     JsonObject loading = doc["loading"].to<JsonObject>();
     loading["watchlist"] = st.loading_watchlist;
     loading["movers"]    = st.loading_movers;
+
+    JsonArray skipped = doc["skipped_screens"].to<JsonArray>();
+    for (int i = 0; i < SCR_COUNT; i++) {
+        if ((st.skipped_mask & (1U << i)) != 0) skipped.add(APP_SCREEN_NAMES[i]);
+    }
 
     JsonArray wl = doc["watchlist"].to<JsonArray>();
     for (int i = 0; i < st.wl_count && i < WL_MAX; i++) {
@@ -363,7 +726,7 @@ static void handle_control() {
     if (!authorized()) return;
     if (!s_server.hasArg("plain")) { send_error(400, "missing JSON body"); return; }
 
-    JsonDocument in;
+    JsonDocument in(&s_api_alloc);
     if (deserializeJson(in, s_server.arg("plain"))) { send_error(400, "invalid JSON"); return; }
     if (!in.is<JsonObject>()) { send_error(400, "body must be a JSON object"); return; }
 
@@ -401,6 +764,12 @@ static void handle_control() {
             }
         } else if (strcmp(act, "standby") == 0) {
             cmd.action = CTRL_STANDBY;
+            if (!in["on"].isNull()) {
+                if (!in["on"].is<bool>()) { send_error(400, "on must be true or false"); return; }
+                cmd.flag = in["on"].as<bool>() ? 1 : 0;
+            }
+        } else if (strcmp(act, "night_preview") == 0) {
+            cmd.action = CTRL_NIGHT_PREVIEW;
             if (!in["on"].isNull()) {
                 if (!in["on"].is<bool>()) { send_error(400, "on must be true or false"); return; }
                 cmd.flag = in["on"].as<bool>() ? 1 : 0;
@@ -474,7 +843,7 @@ static void handle_control() {
     runtime_get_status(st);
     const uint8_t scr = st.current_screen < SCR_COUNT ? st.current_screen : 0;
 
-    JsonDocument out;
+    JsonDocument out(&s_api_alloc);
     out["ok"]              = true;
     out["current_screen"]  = APP_SCREEN_NAMES[scr];
     out["paused"]          = st.paused;
@@ -489,7 +858,7 @@ static void handle_control() {
 
 static void handle_restart() {
     if (!authorized()) return;
-    JsonDocument doc;
+    JsonDocument doc(&s_api_alloc);
     doc["restarting"] = true;
     send_json(200, doc);
     s_restart_pending = true;
@@ -535,5 +904,6 @@ static void task_api(void* p) {
 }
 
 void api_server_init() {
-    xTaskCreatePinnedToCore(task_api, "api", 8192, NULL, 1, NULL, 0);
+    // Priority 3 (above task_data prio 2) so short HTTP replies never stall behind TLS handshakes
+    xTaskCreatePinnedToCore(task_api, "api", 8192, NULL, 3, NULL, 0);
 }

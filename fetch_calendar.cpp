@@ -6,25 +6,32 @@
 #include <time.h>
 #include <cstring>
 #include <cstdio>
+#include "esp_heap_caps.h"
 #include "fetch_calendar.h"
 
-static CalendarEvent     s_cache[MAX_CAL_EVENTS];
+static CalendarEvent*    s_cache = NULL;   // MAX_CAL_EVENTS in PSRAM
 static int               s_cache_count = 0;
 static bool              s_cache_ok = false;
 static SemaphoreHandle_t s_mux = NULL;
 
-// Scratch for parsing (only the data task fetches, so static is safe)
-static CalendarEvent s_tmp[MAX_CAL_EVENTS];
+// Scratch for parsing (only the data task fetches, allocated in PSRAM)
+static CalendarEvent* s_tmp = NULL;
+
+static bool ensure_cal_buffers() {
+    if (!s_cache) s_cache = (CalendarEvent*)heap_caps_calloc(MAX_CAL_EVENTS, sizeof(CalendarEvent), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_tmp)   s_tmp   = (CalendarEvent*)heap_caps_calloc(MAX_CAL_EVENTS, sizeof(CalendarEvent), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return s_cache && s_tmp;
+}
 
 void fetch_calendar_init() {
     if (!s_mux) s_mux = xSemaphoreCreateMutex();
-    memset(s_cache, 0, sizeof(s_cache));
+    if (ensure_cal_buffers()) memset(s_cache, 0, sizeof(CalendarEvent) * MAX_CAL_EVENTS);
     s_cache_count = 0;
     s_cache_ok = false;
 }
 
 bool get_cached_calendar(CalendarEvent* out, int max_items, int* out_count) {
-    if (!out || !out_count || !s_mux) return false;
+    if (!out || !out_count || !s_mux || !s_cache) return false;
     xSemaphoreTake(s_mux, portMAX_DELAY);
     const int n = (s_cache_count < max_items) ? s_cache_count : max_items;
     memcpy(out, s_cache, n * sizeof(CalendarEvent));
@@ -65,6 +72,7 @@ static void copy_str(char* dst, size_t sz, const char* src) {
 
 FetchResult fetch_calendar_events() {
     if (WiFi.status() != WL_CONNECTED) return FETCH_NO_WIFI;
+    if (!ensure_cal_buffers()) return FETCH_NET_ERR;
 
     static WiFiClientSecure cli;
     cli.setInsecure();
@@ -78,6 +86,7 @@ FetchResult fetch_calendar_events() {
     if (code != 200) {
         if (DBG) Serial.printf("[Calendar] HTTP %d\n", code);
         http.end();
+        cli.stop();
         return (code == -1) ? FETCH_TIMEOUT : FETCH_API_ERR;
     }
 
@@ -87,6 +96,7 @@ FetchResult fetch_calendar_events() {
     st.setTimeout(HTTP_TIMEOUT_MS);
     if (!st.find("[")) {
         http.end();
+        cli.stop();
         return FETCH_JSON_ERR;
     }
 
@@ -125,6 +135,7 @@ FetchResult fetch_calendar_events() {
         e.impact = high ? IMPACT_HIGH : IMPACT_MED;
     } while (st.findUntil(",", "]"));
     http.end();
+    cli.stop();
 
     if (!parse_ok || total == 0) return FETCH_JSON_ERR;
 

@@ -83,6 +83,10 @@ extern UiPalette g_pal;
 #define FETCH_MACRO_MS         3600000
 #define FETCH_CALENDAR_MS      3600000  // weekly feed, refreshed hourly (the host rate-limits)
 #define CALENDAR_RETRY_MS      300000   // retry delay after a failed calendar fetch
+#define FETCH_EARNINGS_MS      7200000  // Finnhub earnings calendar refreshed every 2 h
+#define EARNINGS_RETRY_MS      300000   // retry delay after failed earnings fetch
+#define FETCH_NEWS_MS          900000   // Finnhub market news refreshed every 15 min
+#define NEWS_RETRY_MS          180000   // retry delay after failed news fetch
 #define QUOTE_STALE_MS         240000   // no quote for this long while the market is open -> "DELAYED"
 #define FETCH_CANDLES_MS       120000   // each candle series refreshed every 2 min
 #define CANDLES_RETRY_MS       20000    // retry delay after a failed candle fetch
@@ -102,13 +106,17 @@ extern UiPalette g_pal;
 #define NASDAQ_POOL_COUNT   43
 #define ALL_STOCK_MAX       (NASDAQ_POOL_COUNT + WL_MAX)   // movers pool + watchlist stocks
 #define MAX_CAL_EVENTS      24       // US medium/high events kept for the current week
-#define DATA_QUEUE_SIZE     32
+#define MAX_EARN_EVENTS     16       // upcoming earnings reports kept across watchlist + custom
+#define MAX_NEWS_ITEMS      6        // latest market news headlines kept in cache
+#define EARN_CUSTOM_MAX     8        // extra user-configured earnings symbols
+#define PORT_MAX            8        // portfolio P&L positions
+#define DATA_QUEUE_SIZE     40
 
 #define TASK_DATA_STACK     16384
 #define TASK_WIFI_STACK     4096
 
-// bumped on screen-layout or AppSettings changes - forces NVS reset
-#define FIRMWARE_NVS_VER    20
+// bumped on screen-layout or AppSettings changes - v20..v24 -> v25 migrates cleanly
+#define FIRMWARE_NVS_VER    25
 
 #define DBG true
 
@@ -119,8 +127,15 @@ enum ScreenIndex {
     SCR_MOVERS    = 3,
     SCR_HEATMAP   = 4,
     SCR_CHART     = 5,
-    SCR_COUNT     = 6
+    SCR_PULSE     = 6,
+    SCR_EARNINGS  = 7,
+    SCR_PORTFOLIO = 8,
+    SCR_NEWS      = 9,
+    SCR_COUNT     = 10
 };
+
+#define PULSE_SLOTS         6
+#define PRICE_ALERTS_MAX    8
 
 enum AssetType  { ASSET_CRYPTO = 0, ASSET_STOCK = 1 };
 enum FetchResult { FETCH_OK = 0, FETCH_NET_ERR, FETCH_API_ERR, FETCH_JSON_ERR, FETCH_TIMEOUT, FETCH_NO_WIFI };
@@ -132,7 +147,11 @@ enum DataMsgType {
     MSG_MACRO,
     MSG_CALENDAR,
     MSG_WIFI,
-    MSG_CANDLES     // payload.index = watchlist index of the updated candle series
+    MSG_CANDLES,    // payload.index = watchlist index of the updated candle series
+    MSG_PULSE,      // payload.pulse = Global Pulse slot index + quote
+    MSG_EARNINGS,   // earnings calendar cache updated
+    MSG_NEWS,       // market news cache updated
+    MSG_PORTFOLIO   // payload.pulse = portfolio slot index + quote
 };
 
 enum ImpactLevel { IMPACT_LOW = 0, IMPACT_MED, IMPACT_HIGH };
@@ -162,12 +181,29 @@ struct CalendarEvent {
     uint8_t  impact;          // ImpactLevel
 };
 
+struct EarningsEvent {
+    char     symbol[WL_SYMBOL_LEN];
+    char     date[11];        // "YYYY-MM-DD"
+    char     hour[4];         // "bmo", "amc", "dmh", or ""
+    float    eps_est;         // NAN if unavailable
+    float    rev_est;         // in USD (0 if unavailable)
+    int16_t  days_away;       // 0 = today, 1 = tomorrow, ...
+};
+
+struct NewsItem {
+    char     headline[88];
+    char     source[20];
+    char     category[12];
+    uint32_t timestamp;       // unix time (UTC)
+};
+
 struct DataMessage {
     DataMsgType type;
     union {
         AssetData asset;
         MacroData macro;
         struct { bool connected; char ip[16]; } wifi;
+        struct { uint8_t slot; AssetData asset; } pulse;
         int index;
     } payload;
 };
@@ -206,6 +242,8 @@ static const char NASDAQ_POOL[NASDAQ_POOL_COUNT][8] = {
 #define URL_BINANCE        "https://api.binance.com/api/v3/ticker/24hr"
 #define URL_BINANCE_KLINES "https://api.binance.com/api/v3/klines?symbol=%s&interval=%s&limit=%d"
 #define URL_FINNHUB        "https://finnhub.io/api/v1/quote"
+#define URL_FINNHUB_EARN   "https://finnhub.io/api/v1/calendar/earnings"
+#define URL_FINNHUB_NEWS   "https://finnhub.io/api/v1/news"
 #define URL_FF_CALENDAR    "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
 #define URL_YAHOO_VIX      "https://query1.finance.yahoo.com/v8/finance/chart/%5EVIX?range=1d&interval=1d"
 #define URL_CRYPTO_FNG     "https://api.alternative.me/fng/?limit=7"

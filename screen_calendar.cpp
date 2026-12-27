@@ -416,7 +416,7 @@ static void update_empty_state(CalendarState state, bool have_time, time_t now) 
     ui_set_color_safe(s_empty_foot, foot_col);
 }
 
-int screen_calendar_update(const CalendarEvent* events, int count, CalendarState state) {
+int screen_calendar_update(const CalendarEvent* events, int count, CalendarState state, bool alert_red) {
     if (!s_empty_wrap) return 0;
     const time_t now = time(NULL);
     const bool have_time = now > 1700000000;
@@ -441,8 +441,9 @@ int screen_calendar_update(const CalendarEvent* events, int count, CalendarState
             if (n > 0) week_mode = true;
         }
 
-        if (week_mode) ui_set_screen_badge(SCR_CALENDAR, "US \xC2\xB7 THIS WEEK", COL_LABEL);
-        else           ui_set_screen_badge(SCR_CALENDAR, "US \xC2\xB7 MED + HIGH", COL_YELLOW);
+        if (alert_red) ui_set_screen_badge(SCR_CALENDAR, "MACRO ALERT", COL_DOWN);
+        else if (week_mode) ui_set_screen_badge(SCR_CALENDAR, "US \xC2\xB7 THIS WEEK", COL_LABEL);
+        else                ui_set_screen_badge(SCR_CALENDAR, "US \xC2\xB7 MED + HIGH", COL_YELLOW);
     }
 
     // Next upcoming event (5 min grace so a release that is just out stays highlighted)
@@ -469,7 +470,7 @@ int screen_calendar_update(const CalendarEvent* events, int count, CalendarState
     }
 
     const lv_color_t col_bg_def = lv_color_hex(COL_BG);
-    const lv_color_t col_bg_hi  = lv_color_hex(COL_SURFACE_HI);
+    const lv_color_t col_bg_hi  = lv_color_hex(alert_red ? COL_DOWN_BG : COL_SURFACE_HI);
     const lv_color_t col_faint  = lv_color_hex(COL_FAINT);
 
     for (int i = 0; i < CAL_ROWS; i++) {
@@ -514,11 +515,14 @@ int screen_calendar_update(const CalendarEvent* events, int count, CalendarState
         ui_label_set_text_safe(r.prev, e.previous[0] ? e.previous : "--");
 
         if (is_next) {
-            const uint32_t acc_col = high ? COL_ORANGE    : COL_UP;
-            const uint32_t cd_bg   = high ? COL_ORANGE_BG : COL_UP_BG;
+            const uint32_t acc_col = alert_red ? COL_DOWN : (high ? COL_ORANGE : COL_UP);
+            const uint32_t cd_bg   = alert_red ? COL_DOWN_BG : (high ? COL_ORANGE_BG : COL_UP_BG);
             set_bg_col(r.accent, lv_color_hex(acc_col));
 
-            fmt_countdown(buf, sizeof(buf), (long)(ts - now));
+            char cdbuf[20];
+            fmt_countdown(cdbuf, sizeof(cdbuf), (long)(ts - now));
+            if (alert_red) snprintf(buf, sizeof(buf), "! %s", cdbuf);
+            else           snprintf(buf, sizeof(buf), "%s", cdbuf);
             ui_pill_set(r.cd, buf, acc_col, cd_bg);
             lv_obj_update_layout(r.cd.box);
             lv_coord_t name_w = NAME_W_MAX - lv_obj_get_width(r.cd.box) - 10;

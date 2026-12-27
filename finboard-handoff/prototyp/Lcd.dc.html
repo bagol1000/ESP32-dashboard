@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<title>LCD 820 × 320</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600;700&display=swap">
+<style>body{margin:0}</style>
+</helmet>
+<div style="position: relative; width: 820px; height: 320px; overflow: hidden; background: {{bg}}; color: {{fg}}; font-family: 'Inter Tight', 'Arial Narrow', sans-serif; font-variant-numeric: tabular-nums; text-align: left; line-height: 1.1; transition: background .4s">
+
+<sc-if value="{{isPoster}}" hint-placeholder-val="{{ false }}"><dc-import name="Plakat" d="{{poster}}" hint-size="820px,320px"></dc-import></sc-if>
+
+<sc-if value="{{isWatch}}" hint-placeholder-val="{{ true }}">
+<div style="position: absolute; inset: 0; display: grid; gap: {{gap}}; padding: {{gap}}; box-sizing: border-box; background: {{gridBg}}; grid-template-columns: {{gtc}}; grid-template-rows: {{gtr}}">
+<sc-for list="{{tiles}}" as="t" hint-placeholder-count="6">
+<div style="position: relative; overflow: hidden; min-width: 0; min-height: 0; box-sizing: border-box; background: {{tileBg}}; border-radius: {{tileR}}; padding: {{pad}}; display: flex; flex-direction: column; gap: 4px">
+<div style="position: absolute; left: 0; top: 0; right: 0; height: {{barH}}; background: {{t.c}}"></div>
+<div style="display: flex; justify-content: space-between; align-items: baseline; font-size: {{fsSym}}; font-weight: 600"><span>{{t.s}}</span><span style="color: {{t.c}}">{{t.p}}</span></div>
+<div style="font-size: {{fsPrice}}; font-weight: 600; letter-spacing: -0.02em; line-height: 1">{{t.v}}</div>
+<svg aria-hidden="true" viewBox="{{vb}}" preserveAspectRatio="none" style="flex: 1; min-height: 0; width: 100%; display: block">
+<path d="{{t.line}}" fill="none" stroke="{{t.c}}" stroke-width="3" stroke-linejoin="round"></path>
+<path d="{{t.ups}}" fill="{{cu}}"></path>
+<path d="{{t.dns}}" fill="{{cd}}"></path>
+</svg>
+</div>
+</sc-for>
+</div>
+</sc-if>
+
+<sc-if value="{{isMacro}}" hint-placeholder-val="{{ false }}">
+<div style="position: absolute; inset: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr))">
+<div style="padding: 28px 32px; border-right: 2px solid {{line}}; display: flex; flex-direction: column; gap: 6px">
+<div style="font-size: 26px; font-weight: 600; color: {{mute}}">VIX</div>
+<div style="font-size: 104px; font-weight: 600; letter-spacing: -0.03em; line-height: 1">{{vixV}}</div>
+<div style="font-size: 28px; font-weight: 600; color: {{mute}}">{{vixT}}</div>
+<svg aria-hidden="true" viewBox="0 0 340 70" preserveAspectRatio="none" style="flex: 1; min-height: 0; width: 100%"><path d="{{vix}}" fill="none" stroke="{{accent}}" stroke-width="4"></path></svg>
+</div>
+<div style="position: relative; padding: 28px 32px">
+<div style="font-size: 26px; font-weight: 600; color: {{mute}}">Crypto Fear &amp; Greed</div>
+<svg aria-hidden="true" viewBox="0 0 340 190" style="width: 340px; height: 190px; margin-top: 18px"><path d="M20 180 A150 150 0 0 1 320 180" fill="none" stroke="{{line}}" stroke-width="22" stroke-dasharray="{{gDash}}"></path><path d="M20 180 A150 150 0 0 1 225 40" fill="none" stroke="{{accent}}" stroke-width="22" stroke-dasharray="{{gDash}}"></path><path d="{{needle}}" stroke="{{fg}}" stroke-width="7" stroke-linecap="round"></path></svg>
+<div style="position: absolute; left: 0; right: 0; bottom: {{fgB}}; text-align: center"><div style="font-size: {{fgS}}; font-weight: 600; line-height: 1">62</div><div style="font-size: 26px; font-weight: 600; color: {{accent}}">Chciwość</div></div>
+<div style="position: absolute; right: 22px; top: 20px; display: {{h7}}; gap: 5px; align-items: flex-end; height: 60px"><i style="width: 9px; height: 26px; background: {{mute}}"></i><i style="width: 9px; height: 32px; background: {{mute}}"></i><i style="width: 9px; height: 30px; background: {{mute}}"></i><i style="width: 9px; height: 41px; background: {{mute}}"></i><i style="width: 9px; height: 38px; background: {{mute}}"></i><i style="width: 9px; height: 47px; background: {{mute}}"></i><i style="width: 9px; height: 54px; background: {{accent}}"></i></div>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{isCal}}" hint-placeholder-val="{{ false }}">
+<div style="position: absolute; inset: 0; padding: 10px 0; box-sizing: border-box; display: flex; flex-direction: column">
+<sc-for list="{{cal}}" as="e" hint-placeholder-count="4">
+<div style="flex: 1; padding: 0 28px; display: grid; grid-template-columns: 116px 1fr 150px 78px; align-items: center; border-bottom: 2px solid {{line}}; background: {{e.bg}}; color: {{e.fg}}; font-size: 32px; font-weight: 600; white-space: nowrap">
+<span style="color: {{e.tc}}">{{e.t}}</span><span style="overflow: hidden; text-overflow: ellipsis">{{e.n}}</span><span style="color: {{e.fc}}">{{e.f}}</span><span style="display: flex; gap: 6px; justify-content: flex-end"><i style="width: 16px; height: 16px; background: {{e.a}}"></i><i style="width: 16px; height: 16px; background: {{e.b}}"></i><i style="width: 16px; height: 16px; background: {{e.c}}"></i></span>
+</div>
+</sc-for>
+</div>
+</sc-if>
+<sc-if value="{{isEarn}}" hint-placeholder-val="{{ false }}">
+<div style="position: absolute; inset: 0; padding: 10px 28px; box-sizing: border-box; display: flex; flex-direction: column">
+<sc-for list="{{earn}}" as="e" hint-placeholder-count="4"><div style="flex: 1; max-height: 90px; display: grid; grid-template-columns: 1.1fr 1fr .8fr 1.1fr 1.2fr; align-items: center; border-bottom: 2px solid {{line}}; font-size: 31px; font-weight: 600; white-space: nowrap"><span>{{e.s}}</span><span style="color: {{e.dc}}">{{e.d}}</span><span style="color: {{mute}}">{{e.b}}</span><span>EPS {{e.e}}</span><span style="text-align: right; color: {{mute}}">REV {{e.r}}</span></div></sc-for>
+<sc-if value="{{earn0}}" hint-placeholder-val="{{ false }}"><div style="margin: auto; font-size: 40px; font-weight: 600; color: {{mute}}">{{earnT}}</div></sc-if>
+</div>
+</sc-if>
+<sc-if value="{{isPort}}" hint-placeholder-val="{{ false }}">
+<div style="position: absolute; inset: 0; display: grid; grid-template-columns: 330px 1fr">
+<div style="padding: 24px 28px; border-right: 2px solid {{line}}; display: flex; flex-direction: column"><span style="font-size: 24px; font-weight: 600; color: {{mute}}">Portfel</span><span style="font-size: 58px; font-weight: 600; letter-spacing: -0.03em; margin-top: 4px">{{pf.val}}</span><span style="font-size: 32px; font-weight: 600; color: {{pf.c}}; margin-top: 8px">{{pf.pl}}</span><span style="font-size: 32px; font-weight: 600; color: {{pf.c}}">{{pf.plp}}</span><span style="margin-top: auto; font-size: 26px; font-weight: 600; color: {{mute}}">Dziś <b style="font-weight: 600; color: {{pf.dc}}">{{pf.day}}</b></span></div>
+<div style="padding: 12px 28px; display: flex; flex-direction: column"><sc-for list="{{pf.rows}}" as="r" hint-placeholder-count="4"><div style="flex: 1; max-height: 76px; display: grid; grid-template-columns: 1.1fr 1fr .85fr; column-gap: 14px; align-items: center; border-bottom: 2px solid {{line}}; font-size: {{pf.fs}}; font-weight: 600; white-space: nowrap"><span>{{r.s}}</span><span style="text-align: right; color: {{mute}}">{{r.v}}</span><span style="text-align: right; color: {{r.c}}">{{r.p}}</span></div></sc-for></div>
+</div>
+</sc-if>
+<sc-if value="{{isMal}}" hint-placeholder-val="{{ false }}">
+<div style="position: absolute; inset: 0; background: #D8200F; color: #FFFFFF; padding: 28px 40px; box-sizing: border-box; display: flex; flex-direction: column; justify-content: space-between"><div style="display: flex; justify-content: space-between; font-size: 32px; font-weight: 600"><span>Dane makro z USA</span><span>{{ma.t}}</span></div><div style="font-size: 164px; font-weight: 700; letter-spacing: -0.05em; line-height: .84">{{ma.l}}</div><div style="display: flex; justify-content: space-between; align-items: baseline; font-size: 41px; font-weight: 700; white-space: nowrap; gap: 20px"><span>{{ma.n}}</span><span style="font-size: 28px; font-weight: 600">{{ma.f}}</span></div></div>
+</sc-if>
+
+<sc-if value="{{isMovers}}" hint-placeholder-val="{{ false }}">
+<div style="position: absolute; inset: 0; padding: 22px 28px 20px; box-sizing: border-box; display: flex; flex-direction: column; gap: 14px">
+<div style="display: {{brD}}; align-items: center; gap: 18px; font-size: 27px; font-weight: 600; white-space: nowrap"><span style="color: {{cu}}">28 rośnie</span><div style="flex: 1; height: 16px; display: flex; gap: 4px"><div style="flex: {{advF}}; background: {{cu}}"></div><div style="flex: {{decF}}; background: {{cd}}"></div></div><span style="color: {{cd}}">15 spada</span></div>
+<div style="flex: 1; display: grid; grid-template-columns: 1fr 2px 1fr; column-gap: 28px">
+<div style="display: flex; flex-direction: column; justify-content: space-around; font-size: {{movF}}; font-weight: 600"><sc-for list="{{movU}}" as="m" hint-placeholder-count="3"><div style="display: grid; grid-template-columns: 1fr auto 146px; align-items: baseline"><span>{{m.s}}</span><span style="font-size: 25px; text-align: right; color: {{mute}}">{{m.x}}</span><span style="text-align: right; color: {{m.c}}">{{m.p}}</span></div></sc-for></div>
+<i style="background: {{line}}"></i>
+<div style="display: flex; flex-direction: column; justify-content: space-around; font-size: {{movF}}; font-weight: 600"><sc-for list="{{movD}}" as="m" hint-placeholder-count="3"><div style="display: grid; grid-template-columns: 1fr auto 146px; align-items: baseline"><span>{{m.s}}</span><span style="font-size: 25px; text-align: right; color: {{mute}}">{{m.x}}</span><span style="text-align: right; color: {{m.c}}">{{m.p}}</span></div></sc-for></div>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{isHeat}}" hint-placeholder-val="{{ false }}">
+<div style="position: absolute; inset: 0; display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); grid-template-rows: repeat(4, minmax(0, 1fr)); gap: 3px">
+<sc-for list="{{heat}}" as="h" hint-placeholder-count="28"><div style="grid-column: span {{h.w}}; background: {{h.c}}; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.08; font-weight: 700; font-size: {{h.f}}"><span>{{h.s}}</span><span style="font-size: {{h.f2}}; font-weight: 600">{{h.p}}</span></div></sc-for>
+</div>
+</sc-if>
+<sc-if value="{{isHeatG}}" hint-placeholder-val="{{ false }}">
+<div style="position: absolute; inset: 0; display: flex; gap: 10px">
+<sc-for list="{{secs}}" as="g" hint-placeholder-count="3"><div style="flex: {{g.w}} 1 0; min-width: 0; display: flex; flex-direction: column"><div style="height: 30px; line-height: 30px; font-size: 22px; font-weight: 600; color: {{mute}}; white-space: nowrap; overflow: hidden; padding-left: 6px">{{g.n}}</div><div style="flex: 1; display: grid; grid-template-columns: {{g.gtc}}; grid-auto-rows: 1fr; gap: 3px"><sc-for list="{{g.c}}" as="h" hint-placeholder-count="8"><div style="background: {{h.c}}; display: flex; flex-direction: column; align-items: center; justify-content: center; font-weight: 700; font-size: 24px; line-height: 1"><span>{{h.s}}</span><span style="font-size: 20px; font-weight: 600">{{h.p}}</span></div></sc-for></div></div></sc-for>
+</div>
+</sc-if>
+<sc-if value="{{isNews}}" hint-placeholder-val="{{ false }}">
+<div style="position: absolute; inset: 0; padding: 12px 28px; box-sizing: border-box; display: flex; flex-direction: column"><sc-for list="{{news}}" as="e" hint-placeholder-count="3"><div style="flex: 1; display: flex; align-items: center; gap: 22px; border-bottom: 2px solid {{line}}; font-size: {{newsF}}; font-weight: 600; line-height: 1.12"><span style="width: 104px; flex: none; color: {{accent}}">{{e.h}}</span><span style="flex: 1">{{e.t}}</span></div></sc-for></div>
+</sc-if>
+<sc-if value="{{isClock}}" hint-placeholder-val="{{ false }}">
+<div style="position: absolute; inset: 0; background: #050507; color: #C9CEDA; display: flex; align-items: center; justify-content: space-between; padding: 0 44px; box-sizing: border-box"><div><div style="font-size: 176px; font-weight: 500; letter-spacing: -0.05em; line-height: .9">{{clk}}</div><div style="margin-top: 14px; font-size: 30px; font-weight: 500; color: #8D93A3">{{dpl}}</div></div><div style="display: flex; flex-direction: column; gap: 22px; text-align: right"><sc-for list="{{pins}}" as="t" hint-placeholder-count="2"><div><div style="font-size: 26px; font-weight: 600; color: #8D93A3">{{t.s}}</div><div style="font-size: 40px; font-weight: 600">{{t.v}}</div></div></sc-for></div></div>
+</sc-if>
+<sc-if value="{{isBoot}}" hint-placeholder-val="{{ false }}">
+<div style="position: absolute; inset: 0; background: #050507; color: #F3F6F8; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 30px"><div style="font-size: 62px; font-weight: 600; letter-spacing: -0.03em">Finboard</div><div style="width: 300px; height: 8px; border-radius: 4px; background: #22262E; overflow: hidden"><div style="width: 60%; height: 8px; border-radius: 4px; background: {{accent}}"></div></div></div>
+</sc-if>
+
+<sc-if value="{{isCandles}}" hint-placeholder-val="{{ false }}">
+<div style="position: absolute; inset: 0; display: flex">
+<svg aria-hidden="true" viewBox="0 0 600 320" style="width: 600px; height: 320px; flex: none">
+<path d="M0 70H600M0 140H600M0 210H600" stroke="{{line}}" stroke-width="2"></path>
+<path d="{{big.vol}}" fill="{{mute}}" opacity=".4"></path>
+<path d="{{big.ups}}" fill="{{cu}}"></path><path d="{{big.dns}}" fill="{{cd}}"></path>
+<path d="{{big.ema}}" fill="none" stroke="{{accent}}" stroke-width="4"></path><path d="{{big.ema2}}" fill="none" stroke="{{mute}}" stroke-width="4"></path>
+</svg>
+<div style="flex: 1; padding: 24px; box-sizing: border-box; border-left: 2px solid {{line}}; display: flex; flex-direction: column; gap: 8px">
+<div style="font-size: 32px; font-weight: 700">{{cs}}</div><div style="font-size: 52px; font-weight: 600; letter-spacing: -0.03em">{{cv}}</div><div style="font-size: 30px; font-weight: 600; color: {{ccol}}">{{cp}}</div>
+<div style="margin-top: auto; font-size: 26px; font-weight: 600; color: {{accent}}">{{emaT}}</div><div style="font-size: 26px; font-weight: 600; color: {{mute}}">{{rsiT}}</div>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{isMsg}}" hint-placeholder-val="{{ false }}">
+<div style="position: absolute; inset: 0; background: {{acc0}}; color: #0B0D10; padding: 22px 32px 30px; box-sizing: border-box; display: flex; flex-direction: column"><div style="display: flex; justify-content: space-between; font-size: 28px; font-weight: 600; opacity: .72"><span>Komunikat</span><span>{{msgR}}</span></div><div style="flex: 1; display: flex; align-items: center; font-size: {{msgF}}; font-weight: 700; letter-spacing: -0.03em; line-height: 1.02; text-wrap: balance">{{msg}}</div><i style="position: absolute; left: 0; bottom: 0; height: 12px; width: {{msgW}}; background: #0B0D10; transition: width 1s linear"></i></div>
+</sc-if>
+<sc-if value="{{isPomo}}" hint-placeholder-val="{{ false }}">
+<div style="position: absolute; inset: 0; background: {{bg}}; padding: 22px 32px 30px; box-sizing: border-box; display: flex; flex-direction: column"><div style="display: flex; justify-content: space-between; font-size: 28px; font-weight: 600; opacity: .72"><span>Pomodoro, skupienie</span><span>{{clk}}</span></div><div style="flex: 1; display: flex; align-items: center; font-size: 206px; font-weight: 600; letter-spacing: -0.045em; line-height: .85; margin-left: -8px">{{pomo}}</div><div style="position: absolute; left: 0; right: 0; bottom: 0; height: 12px; background: {{line}}"><i style="display: block; width: {{pomoW}}; height: 12px; background: {{accent}}; transition: width 1s linear"></i></div></div>
+</sc-if>
+<sc-if value="{{isAlert}}" hint-placeholder-val="{{ false }}">
+<div style="position: absolute; inset: 0; background: {{alC}}; color: #0B0D10; padding: 22px 32px 30px; box-sizing: border-box; display: flex; flex-direction: column"><div style="display: flex; justify-content: space-between; font-size: 28px; font-weight: 600; opacity: .72"><span>{{alH}}</span><span>{{clk}}</span></div><div style="flex: 1; display: flex; justify-content: space-between; align-items: center"><div><div style="font-size: 88px; font-weight: 700; letter-spacing: -0.03em; line-height: 1">{{alS}}</div><div style="font-size: 42px; font-weight: 600">{{alV}}</div></div><div style="font-size: 154px; font-weight: 700; letter-spacing: -0.05em">{{alP}}</div></div></div>
+</sc-if>
+
+<i style="position: absolute; left: 0; bottom: 0; height: {{prH}}; width: {{prW}}; background: {{accent}}; transition: width 1s linear"></i>
+<div style="position: absolute; inset: 0; background: #000; pointer-events: none; opacity: {{dim}}; transition: opacity .25s"></div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"screen":{"editor":"enum","options":["watch","macro","cal","movers","heat","candles","pulse","earn","port","news","clock","boot","msg","pomo","alert","malert"],"default":"watch"},"ui":{"editor":"enum","options":["standard","poster"],"default":"standard"},"grid":{"editor":"enum","options":["1x1","2x1","2x2","3x2","4x2"],"default":"3x2"},"tile":{"editor":"enum","options":["grid","cards"],"default":"grid"},"chart":{"editor":"enum","options":["line","ohlc"],"default":"line"},"dark":{"editor":"boolean","default":true},"up":{"editor":"color","default":"#19E3B1"},"down":{"editor":"color","default":"#FF5C7A"},"accent":{"editor":"color","default":"#8FA2FF"},"$preview":{"width":820,"height":320}}'>
+class Component extends DCLogic {
+  data() {
+    return {
+      BTC: ['97 420', 1.84], ETH: ['3 412', -0.62], NVDA: ['182,40', 2.91], CDR: ['241,30', -1.47],
+      US100: ['25 610', 0.73], GOLD: ['4 380', 0.35], VIX: ['15,2', -4.1], WIG20: ['3 105', 1.12], OIL: ['61,8', -0.9], SILVER: ['58,1', 1.3], ...(this.props.quotes || {})
+    };
+  }
+  series(seed, n, drift) {
+    let s = 7; for (const ch of seed) s = (s * 31 + ch.charCodeAt(0)) >>> 0;
+    const r = () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+    const out = []; let v = 0;
+    for (let i = 0; i < n; i++) { v += (r() - 0.5) * 2 + drift; out.push(v); }
+    if (drift) { const k = (out[n - 1] - out[0]), want = Math.sign(drift) * Math.max(2.5, Math.abs(k)); return out.map((x, i) => x + (want - k) * i / (n - 1)); }
+    return out;
+  }
+  fit(a, h, pad) { const lo = Math.min(...a), hi = Math.max(...a), k = (h - 2 * pad) / ((hi - lo) || 1); return (v) => h - pad - (v - lo) * k; }
+  line(a, w, h, pad) { const f = this.fit(a, h, pad); return a.map((v, i) => (i ? 'L' : 'M') + (i * w / (a.length - 1)).toFixed(1) + ' ' + f(v).toFixed(1)).join(''); }
+  candles(a, w, h, pad, cw, ww, sm) {
+    const f = this.fit(sm ? a : a.concat([Math.min(...a) - 0.5, Math.max(...a) + 0.5]), h, pad); const st = w / (a.length - 1); let ups = '', dns = '';
+    for (let i = 1; i < a.length; i++) {
+      const x = (i - 0.5) * st, o = f(a[i - 1]), c = f(a[i]), t = Math.min(o, c), b = Math.max(Math.max(o, c), t + 2);
+      const e = sm ? 1 + ((i * 37) % 3) : 4 + ((i * 37) % 7);
+      const d = `M${(x - cw / 2).toFixed(1)} ${t.toFixed(1)}h${cw}V${b.toFixed(1)}h${-cw}ZM${(x - ww / 2).toFixed(1)} ${(t - e).toFixed(1)}h${ww}V${(b + e).toFixed(1)}h${-ww}Z`;
+      if (a[i] >= a[i - 1]) ups += d; else dns += d;
+    }
+    return { ups, dns };
+  }
+  pct(v) { return (v < 0 ? '−' : '+') + Math.abs(v).toFixed(2).replace('.', ',') + '%'; }
+  renderVals() {
+    const p = this.props, D = this.data();
+    const up = p.up ?? '#19E3B1', down = p.down ?? '#FF5C7A', acc = p.accent ?? '#8FA2FF', dark = p.dark ?? true;
+    const dk = (c) => dark ? c : `color-mix(in oklab, ${c} 62%, black)`;
+    const cu = dk(up), cd = dk(down), accent = dk(acc);
+    const s0 = p.screen ?? 'watch', post = p.ui === 'poster', s = s0, cards = p.tile === 'cards' && s !== 'pulse', ohlc = p.chart === 'ohlc' && s !== 'pulse';
+    const dims = { '1x1': [1, 1], '2x1': [2, 1], '2x2': [2, 2], '3x2': [3, 2], '4x2': [4, 2] }[s === 'pulse' ? '3x2' : p.grid ?? '3x2'] || [3, 2];
+    const [cc, rr] = dims, n = cc * rr;
+    const F = { '1x1': [54, 124], '2x1': [38, 84], '2x2': [30, 48], '3x2': [27, 42], '4x2': [23, 35] }[cc + 'x' + rr];
+    const W = 820 / cc - 32, H = Math.max(34, 320 / rr - F[0] - F[1] - 40);
+    const order = (s === 'pulse' ? (p.pulse || ['US100', 'GOLD', 'VIX', 'WIG20', 'OIL', 'SILVER']) : p.order && p.order.length ? p.order : ['BTC', 'NVDA', 'US100', 'CDR', 'GOLD', 'ETH', 'VIX', 'WIG20']).slice(0, n);
+    const tiles = order.map((k) => {
+      const d = D[k] || ['—', 0], a = this.series(k, ohlc ? 26 : 40, d[1] * (ohlc ? 0.03 : 0.12)), c = d[1] >= 0 ? cu : cd;
+      const cs = ohlc ? this.candles(a, W, H, 3, Math.max(4, Math.min(16, W / 38)), 2, 1) : { ups: '', dns: '' };
+      return { s: (p.names && p.names[k]) || k, v: d[0], p: this.pct(d[1]), c, line: ohlc ? '' : this.line(a, W, H, 4), ups: cs.ups, dns: cs.dns };
+    });
+    const line = dark ? '#20272E' : '#D3DADF', mute = dark ? '#93A0AB' : '#55616B';
+    const imp = (k) => ({ a: accent, b: k > 1 ? accent : line, c: k > 2 ? accent : line });
+    const EV = p.cal || [['14:30', 'Core CPI m/m', 3, '0,3%', '0,4%', -132], ['14:30', 'Unemployment Claims', 2, '199K', '185K', -132], ['16:00', 'ISM Manufacturing PMI', 2, '48,4', '48,2', -42], ['20:00', 'FOMC Rate Decision', 3, '3,50%', '3,75%', 198], ['20:30', 'FOMC Press Conference', 3, '', '', 228]].map((e) => ({ t: e[0], n: e[1], i: e[2], f: e[3], p: e[4], left: e[5] }));
+    const nx = EV.findIndex((e) => e.left > 0), c0 = Math.max(0, Math.min(EV.length - 4, nx < 0 ? EV.length : nx - 1));
+    const cal = EV.slice(c0, c0 + 4).map((e, i) => { const h = p.hot === true && i + c0 === nx, w = '#FFFFFF', o = 'rgba(255,255,255,.4)'; return { t: e.t, n: e.n, f: h ? `za ${e.left} min` : e.f, ...(h ? { a: w, b: e.i > 1 ? w : o, c: e.i > 2 ? w : o } : imp(e.i)), bg: h ? '#D8200F' : 'transparent', fg: h ? w : e.left <= 0 ? mute : 'inherit', tc: h ? w : e.left <= 0 ? mute : accent, fc: h ? w : mute }; });
+    const MV = [['NVDA', 2.91, '182.40'], ['INTC', -3.4, '36.18'], ['AMD', 2.4, '214.90'], ['PYPL', -2.2, '61.05'], ['MU', 2.1, '241.36'], ['TSLA', -2.1, '452.10'], ['AVGO', 1.8, '348.20'], ['ADBE', -1.9, '342.70']];
+    const mov = MV.slice(0, (p.top || 3) * 2).map((m) => ({ s: m[0], x: '$' + (m[2] >= 1000 ? m[2] : String(Math.round(m[2]))), p: this.pct(m[1]), c: m[1] > 0 ? cu : cd }));
+    const hs = (p.hscope === 'tech' ? 'NVDA MSFT AAPL AVGO AMD CSCO QCOM INTU TXN AMAT MU LRCX PANW INTC ADI MRVL KLAC SNPS CDNS CRWD FTNT ADSK WDAY DDOG TEAM ZS NXPI MCHP' : p.hscope === 'top' ? 'NVDA MSFT AAPL AMZN META GOOGL AVGO TSLA COST NFLX AMD BTC ETH CDR GOLD US100 VIX WIG20 ADBE CSCO QCOM INTU TXN AMAT MU PANW INTC PYPL' : 'NVDA MSFT AAPL AMZN META GOOGL AVGO TSLA COST NFLX AMD PEP ADBE CSCO QCOM INTU TXN AMGN AMAT ISRG BKNG MU LRCX PANW INTC ADI PYPL MRVL').split(' ');
+    const hv = [2.9, 0.4, -0.8, 1.2, 0.9, 0.2, 1.8, -2.1, 0.3, -0.5, 2.4, 0.1, -1.9, 0.6, -0.3, -1.1, 0.7, 0.2, 1.4, -0.4, 0.5, 2.1, 1.6, -0.9, -3.4, 0.8, -2.2, 1.1];
+    const base = dark ? '#171D22' : '#E9EDF0';
+    const heat = hs.map((k, i) => ({ s: k, v: hv[i], p: p.hlabels === false ? '' : this.pct(hv[i]).replace(/\d%$/, '%'), c: `color-mix(in oklab, ${hv[i] > 0 ? up : down} ${Math.min(66, 12 + Math.abs(hv[i]) / (p.hscale || 3) * 54).toFixed(0)}%, ${base})` }));
+    const heat8 = heat.slice().sort((x, y) => y.v - x.v).map((h, i) => { const w = i < 2 || i > 25; return { ...h, w: w ? 2 : 1, f: w ? '34px' : '25px', f2: w ? '26px' : '20px', p: w ? this.pct(h.v).replace(/\d%$/, '%') : h.p }; });
+    const cq = D[p.csym || 'NVDA'] || ['—', 0], a = this.series((p.csym || 'NVDA') + 'x', 44, cq[1] < 0 ? -0.16 : 0.16), b = this.candles(a, 600, 230, 20, 9, 2);
+    let e = a[0]; const em = a.map((v) => (e = e + (v - e) * 0.2)); const f = this.fit(a.concat([Math.min(...a) - 0.5, Math.max(...a) + 0.5]), 230, 20);
+    const big = { ...b, ema: em.map((v, i) => (i ? 'L' : 'M') + (i * 600 / 43).toFixed(1) + ' ' + f(v).toFixed(1)).join(''), vol: a.map((v, i) => `M${(i * 13.95).toFixed(1)} 316h9v-${14 + ((i * i * 31 + i * 17) % 47)}h-9Z`).join('') };
+    const off = p.off === true; let e2 = a[0]; const em2 = a.map((v) => (e2 = e2 + (v - e2) * 0.095));
+    big.ema2 = p.ema20 ? em2.map((v, i) => (i ? 'L' : 'M') + (i * 600 / 43).toFixed(1) + ' ' + f(v).toFixed(1)).join('') : ''; if (p.ema9 === false) big.ema = ''; if (p.vol === false) big.vol = '';
+    const cell = (k, i) => { const v = hv[(i * 5 + 3) % 28]; return { s: k, v, p: p.hlabels === false ? '' : this.pct(v).replace(/\d%$/, '%'), c: `color-mix(in oklab, ${v > 0 ? up : down} ${Math.min(66, 12 + Math.abs(v) / (p.hscale || 3) * 54).toFixed(0)}%, ${base})` }; };
+    const G = p.hscope === 'tech' ? [['Półprzewodniki', 4, 'NVDA AVGO AMD QCOM TXN AMAT MU LRCX INTC ADI MRVL KLAC'], ['Software', 2, 'MSFT INTU ADBE SNPS CDNS ADSK'], ['Chmura', 2, 'PANW CRWD FTNT DDOG ZS TEAM']] : [['Technologia', 4, 'NVDA MSFT AAPL AVGO AMD CSCO QCOM INTU ADBE TXN AMAT MU'], ['Konsument', 2, 'AMZN TSLA COST NFLX PEP BKNG'], ['Pozostałe', 2, 'META GOOGL AMGN ISRG VRTX HON']];
+    const secs = G.map((g, j) => ({ n: g[0], w: g[1], gtc: `repeat(${g[1]}, minmax(0, 1fr))`, c: g[2].split(' ').map((k, i) => cell(k, i + j * 12)) }));
+    const cats = p.ncat && p.ncat.length ? p.ncat : ['General'], nn = p.nn || 3, news = Array.from({ length: nn }, (_, i) => ({ k: cats[i % cats.length], t: ['Nagłówek wiadomości, który mieści się w dwóch wierszach', 'Drugi nagłówek z wybranej kategorii', 'Trzeci nagłówek, trochę dłuższy od poprzedniego', 'Czwarty nagłówek'][i], h: ['4 min', '12 min', '38 min', '1 h'][i] }));
+    const dial = p.gauge === 'dial', al = p.al || ['NVDA', '182,40', 2.91];
+    const num = (v) => parseFloat(String(v).replace(/[\s\u00a0]/g, '').replace(',', '.')) || 0, gr = (v, d = 0) => { const [x, y] = Math.abs(v).toFixed(d).split('.'); return x.replace(/\B(?=(\d{3})+(?!\d))/g, '\u00a0') + (y ? ',' + y : ''); }, usd = (v) => (v < 0 ? '−$' : '+$') + gr(v, Math.abs(v) < 1000 ? 2 : 0);
+    const EA = p.earn || [{ s: 'NVDA', d: 3, b: 'AMC', e: '1,52', r: '57,1B' }, { s: 'JPM', d: 4, b: 'BMO', e: '4,85', r: '46,2B' }], PF = p.pf || { val: 9984, pl: 1220, plp: 13.9, day: 84, dayp: 0.85, rows: [{ s: 'NVDA', val: 2189, plp: 29.2 }, { s: 'BTC', val: 5846, plp: 12.4 }, { s: 'CDR.WA', val: 1949, plp: -4.1 }] };
+    const vx = D.VIX || ['15,2', -4.1], vixN = num(vx[0]), clk = p.clock || '16:42', meta = p.meta || {}, me = nx < 0 ? EV[0] : EV[nx], ml = p.mleft ?? 15, live = p.el != null, F1 = 62;
+    let poster = null;
+    if (post) {
+      const T = order.filter((k) => D[k]).map((k) => { const m = meta[k] || {}; return { s: k, n: String((p.names && p.names[k]) || k).toUpperCase(), v: D[k][0], p: D[k][1], c: m.c ?? (s === 'pulse' ? '' : 'USD'), e: m.e || 'O', a: this.series(k, ohlc ? 29 : 30, D[k][1] * 0.12) }; });
+      const iv = { '1m': 1, '5m': 5, '15m': 15, '30m': 30, '1h': 60, '1d': 1440 }[p.civ || '15m'] || 15, nw = p.now || 1798040520000, hm = (d) => iv === 1440 ? `${d.getDate()} ${['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'][d.getMonth()]}` : `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      poster = { screen: s, anim: p.anim === true, up, down, accent: acc, clock: clk, date: p.date || 'TUE 22 DEC', pos: p.pos || '1/7', mkt: p.mkt || ['LIVE', 1], el: p.el ?? 5, dur: p.dur || 15, run: p.run !== false, grid: s === 'pulse' ? [3, 2] : dims, mosaic: s === 'pulse', cards, ohlc, tiles: T, tape: (p.order && p.order.length > 1 ? p.order.slice(1) : ['BTC', 'NVDA', 'CDR']).filter((k) => D[k]).map((k) => `${k} ${String(D[k][0]).replace(/[\s\u00a0]/g, '_').replace(',', '.').replace(/_/g, ',')} ${D[k][1] < 0 ? '−' : '+'}${Math.abs(D[k][1]).toFixed(2)}%`).join('   /   '),
+        vix: vixN, vixp: vx[1], vixc: vixN - vixN / (1 + vx[1] / 100), vixd: p.vixd !== false, vj: p.vj !== false, fng: F1, fngY: 58, fng7: 46, hist7: p.hist7 === true, cal: EV, calL: p.calL || 'US / MED + HIGH', hot: p.hot === true, mleft: ml, ald: p.ald || 20,
+        top: p.top || 3, breadth: p.breadth !== false, adv: 28, dec: 15, mov: MV.map((m) => ({ s: m[0], p: m[1], x: m[2] })), heat, secs: secs.map((g) => ({ ...g, n: { Technologia: 'Tech', Konsument: 'Consumer', Pozostałe: 'Other', Półprzewodniki: 'Semis', Chmura: 'Cloud' }[g.n] || g.n })), hgroup: p.hgroup === true, hlabels: p.hlabels !== false, hscale: p.hscale || 3,
+        cs: p.csym || 'NVDA', cv: cq[0], cp: cq[1], cc: (meta[p.csym || 'NVDA'] || {}).c || 'USD', civ: p.civ || '15m', ser: this.series((p.csym || 'NVDA') + 'x', 65, cq[1] < 0 ? -0.12 : 0.12), cax: [8, 32, 56].map((i) => hm(new Date(nw - (63 - i) * iv * 60000))), cn: p.cn || 3, ci: p.ci || 0, ema9: p.ema9 !== false, ema20: p.ema20 === true, vol: p.vol !== false, rsi: p.rsi !== false,
+        earn: EA, eh: p.eh || 7, port: PF, news: news.map((e) => ({ t: e.t, ago: e.h.replace(' min', 'M').replace(' h', 'H') })), ncat: cats[0], pins: (p.pins || ['BTC', 'US100']).filter((k) => D[k]).map((k) => ({ s: k, v: D[k][0], p: D[k][1] })), msg: p.msg || 'Wracam za 10 minut', msgT: p.msgT, msgP: p.msgP ?? 0.6, pomo: p.pomo || '15:32', pomoP: p.pomoP ?? 38, pomoM: p.pomoM || 25, al, alK: p.alK };
+    }
+    const Z = post ? '' : s, VT = vixN < 20 ? 'Spokojnie' : vixN < 30 ? 'Nerwowo' : 'Panika';
+    return {
+      isPoster: post, poster, isEarn: Z === 'earn', isPort: Z === 'port', isMal: Z === 'malert', clk, dpl: p.datePl || 'wtorek, 22 grudnia', vixV: vx[0], adv: '65%', dec: '35%', advF: 65, decF: 35, prH: !post && live && ['watch', 'macro', 'cal', 'movers', 'heat', 'candles', 'pulse', 'earn', 'port', 'news'].includes(s) ? '5px' : '0px', prW: Math.min(100, (p.el || 0) / (p.dur || 15) * 100).toFixed(1) + '%',
+      earn: EA.slice(0, 5).map((e) => ({ s: e.s, d: e.d === 0 ? 'dziś' : e.d === 1 ? 'jutro' : `za ${e.d} dni`, dc: e.d < 2 ? accent : 'inherit', b: e.b, e: e.e, r: e.r })), earn0: !EA.length, earnT: `Bez raportów przez ${p.eh || 7} dni`,
+      pf: { val: '$' + gr(PF.val), pl: usd(PF.pl), plp: this.pct(PF.plp), c: PF.pl < 0 ? cd : cu, day: usd(PF.day), dc: PF.day < 0 ? cd : cu, fs: PF.rows.length > 6 ? '23px' : PF.rows.length > 4 ? '27px' : '31px', rows: PF.rows.map((r) => ({ s: r.s, v: '$' + gr(r.val), p: (r.plp < 0 ? '−' : '+') + Math.abs(r.plp).toFixed(1).replace('.', ',') + '%', c: r.plp < 0 ? cd : cu })) },
+      ma: { t: clk, n: me ? me.n : '', l: String(ml).padStart(2, '0') + ':00', f: me ? [me.t, me.f && 'prognoza ' + me.f].filter(Boolean).join(', ') : '' },
+      up, down, accent, cu, cd, line, mute, tiles, cal, movU: mov.filter((m, i) => i % 2 === 0), movD: mov.filter((m, i) => i % 2 === 1), heat: heat8, big, bg: dark ? '#07090C' : '#F5F7F8', fg: dark ? '#F3F6F8' : '#0F1417',
+      gridBg: cards ? (dark ? '#07090C' : '#DDE3E7') : line, tileBg: cards ? (dark ? '#151B21' : '#FFFFFF') : (dark ? '#07090C' : '#F5F7F8'), tileR: cards ? '14px' : '0px', gap: cards ? '10px' : '2px', barH: cards ? '7px' : '0px',
+      pad: cc === 4 ? '14px 14px 8px' : '14px 18px 10px', gtc: `repeat(${cc}, minmax(0, 1fr))`, gtr: `repeat(${rr}, minmax(0, 1fr))`,
+      fsSym: F[0] + 'px', fsPrice: F[1] + 'px', vb: `0 0 ${W.toFixed(0)} ${H.toFixed(0)}`,
+      isWatch: Z === 'watch' || Z === 'pulse', isNews: Z === 'news', isClock: Z === 'clock', isBoot: Z === 'boot', isHeatG: Z === 'heat' && p.hgroup === true, secs, news, newsF: nn > 3 ? '27px' : '32px', pins: (p.pins || ['BTC', 'US100']).map((k) => ({ s: k, v: (D[k] || ['—'])[0] })),
+      brD: p.breadth === false ? 'none' : 'flex', movF: (p.top || 3) > 3 ? '32px' : '36px', vixT: p.vixd === false ? VT : `${VT}, ${this.pct(vx[1]).replace(/\d%$/, '%')}`, gDash: dial ? '5 9' : 'none', needle: dial ? 'M188 136L212 78' : '', fgB: dial ? '6px' : '30px', fgS: dial ? '46px' : '84px', h7: p.hist7 ? 'flex' : 'none',
+      emaT: ['', 'EMA 20', 'EMA 9', 'EMA 9, 20'][(p.ema9 === false ? 0 : 2) + (p.ema20 ? 1 : 0)], rsiT: [p.rsi === false ? '' : 'RSI 64', p.civ || '15m'].filter(Boolean).join(' · '), cs: p.csym || 'NVDA', cv: cq[0], cp: this.pct(cq[1]), ccol: cq[1] < 0 ? cd : cu, alS: al[0], alV: al[1], alP: (al[2] < 0 ? '−' : '+') + Math.abs(al[2]).toFixed(1).replace('.', ',') + '%', alC: al[2] < 0 ? down : up, pomoW: (p.pomoP ?? 38) + '%', isMacro: Z === 'macro', isCal: Z === 'cal', isMovers: Z === 'movers', isHeat: Z === 'heat' && p.hgroup !== true, isCandles: Z === 'candles', isMsg: Z === 'msg', isPomo: Z === 'pomo', isAlert: Z === 'alert',
+      acc0: acc, msgF: (p.msg || '').length > 22 ? '74px' : '88px', msgR: p.msgT ? 'jeszcze ' + p.msgT : p.msgT === '' ? 'na stałe' : clk, msgW: ((p.msgP ?? 0.6) * 100).toFixed(1) + '%', alH: p.alK === 'PRICE ALERT' ? 'Alert cenowy' : 'Duży ruch',
+      msg: p.msg || 'Wracam za 10 minut', pomo: p.pomo || '15:32', vix: this.line(this.series('VIX', 40, -0.1), 340, 70, 5),
+      dim: off ? 1 : (1 - (p.bright ?? 100) / 100) * 0.82
+    };
+  }
+}
+</script>
+</body>
+</html>

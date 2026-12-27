@@ -18,9 +18,12 @@ extern ScreenIndex g_current_scr;
 // UI-task copy of the runtime settings (watchlist, interval, transition...). Written only
 // by the UI consumer task while it holds the LVGL lock.
 extern AppSettings g_ui_cfg;
+// Bitmask of screens currently skipped by SmartSkip (updated by ui_consumer_task under LVGL lock).
+extern uint16_t g_ui_skip_mask;
 
 // ---- header / navigation (header + page dots live on lv_layer_top) ----
 void ui_init();
+void ui_set_chrome_visible(bool visible);            // hides standard header+dots while poster screen is active
 // Status on the right of the header: text + dot inside a pre-mixed tinted pill.
 void ui_header_set_status(const char* text, uint32_t color, bool pulse);
 void ui_header_status_tick();                        // call ~1x/s (drives the pulse)

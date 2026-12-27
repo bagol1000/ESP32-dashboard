@@ -5,6 +5,8 @@
 #include "fetch_macro.h"
 #include "fetch_calendar.h"
 #include "fetch_candles.h"
+#include "fetch_earnings.h"
+#include "fetch_news.h"
 #include "app_config.h"
 #include "runtime_state.h"
 #include "secrets.h"
@@ -22,12 +24,20 @@ static unsigned long s_due_quotes   = 0;   // watchlist-only quotes (crypto, non
 static unsigned long s_due_stocks   = 0;   // Finnhub burst
 static unsigned long s_due_macro    = 0;
 static unsigned long s_due_calendar = 0;
+static unsigned long s_due_pulse    = 0;
+static unsigned long s_due_earnings = 0;
+static unsigned long s_due_news     = 0;
+static unsigned long s_due_port     = 0;
 static unsigned long s_t_finnhub    = 0;   // last Finnhub request
 
 static bool          s_fill_watchlist = false;   // after boot / new settings: load dirty charts & tiles first
 static bool          s_wl_dirty[WL_MAX] = {false}; // slots that still need initial quote+candle fetch
 static bool          s_fill_movers    = true;    // on boot: fill remaining NASDAQ movers before periodic refreshes
 static bool          s_fill_index     = true;    // on boot: fetch NASDAQ-100 benchmark quote once right away
+static bool          s_fill_pulse     = true;    // on boot / slot change: fetch 6 Global Pulse quotes
+static bool          s_fill_earnings  = false;   // when SCR_EARNINGS enabled or settings changed
+static bool          s_fill_news      = false;   // when SCR_NEWS enabled or settings changed
+static bool          s_fill_port      = false;   // when SCR_PORTFOLIO enabled or positions changed
 
 static bool is_due(unsigned long now, unsigned long due) { return (long)(now - due) >= 0; }
 static bool config_changed() { return app_config_generation() != s_cfg_gen; }
@@ -42,6 +52,43 @@ static void load_config(bool first) {
     const bool wl_changed = first ||
         prev.wl_count != s_cfg.wl_count ||
         memcmp(prev.wl, s_cfg.wl, sizeof(prev.wl)) != 0;
+    const bool pulse_changed = first ||
+        memcmp(prev.pulse_slots, s_cfg.pulse_slots, sizeof(prev.pulse_slots)) != 0;
+    if (pulse_changed) {
+        s_fill_pulse = true;
+        s_due_pulse  = millis();
+    }
+
+    const bool earn_on = app_config_screen_enabled(s_cfg, SCR_EARNINGS);
+    const bool earn_changed = first || wl_changed ||
+        (!app_config_screen_enabled(prev, SCR_EARNINGS) && earn_on) ||
+        prev.earn_days_before != s_cfg.earn_days_before ||
+        prev.earn_custom_count != s_cfg.earn_custom_count ||
+        memcmp(prev.earn_custom, s_cfg.earn_custom, sizeof(prev.earn_custom)) != 0;
+    if (earn_on && earn_changed) {
+        s_fill_earnings = true;
+        s_due_earnings  = millis();
+    }
+
+    const bool news_on = app_config_screen_enabled(s_cfg, SCR_NEWS);
+    const bool news_changed = first ||
+        (!app_config_screen_enabled(prev, SCR_NEWS) && news_on) ||
+        prev.news_cats != s_cfg.news_cats ||
+        prev.news_count != s_cfg.news_count;
+    if (news_on && news_changed) {
+        s_fill_news = true;
+        s_due_news  = millis();
+    }
+
+    const bool port_on = app_config_screen_enabled(s_cfg, SCR_PORTFOLIO);
+    const bool port_changed = first ||
+        (!app_config_screen_enabled(prev, SCR_PORTFOLIO) && port_on) ||
+        prev.port_count != s_cfg.port_count ||
+        memcmp(prev.port, s_cfg.port, sizeof(prev.port)) != 0;
+    if (port_on && port_changed && s_cfg.port_count > 0) {
+        s_fill_port = true;
+        s_due_port  = millis();
+    }
 
     if (interval_changed || wl_changed) {
         fetch_candles_configure(s_cfg);
@@ -97,6 +144,71 @@ static void send_asset(DataMsgType type, const AssetData& d) {
     m.type = type;
     m.payload.asset = d;
     task_manager_send(m, 50);
+}
+
+static void fetch_pulse_slots() {
+    for (int i = 0; i < PULSE_SLOTS && !config_changed(); i++) {
+        if (WiFi.status() != WL_CONNECTED) return;
+        const PulseMeta* pm = app_config_pulse_meta(s_cfg.pulse_slots[i]);
+        if (!pm || !pm->yahoo) continue;
+        AssetData d;
+        memset(&d, 0, sizeof(d));
+        if (fetch_yahoo_quote(pm->yahoo, d) == FETCH_OK) {
+            DataMessage m;
+            m.type = MSG_PULSE;
+            m.payload.pulse.slot  = (uint8_t)i;
+            m.payload.pulse.asset = d;
+            task_manager_send(m, 50);
+            if (strcmp(pm->yahoo, "^NDX") == 0) send_asset(MSG_INDEX, d);
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+}
+
+static void fetch_portfolio_extra_quotes() {
+    for (int i = 0; i < s_cfg.port_count && i < PORT_MAX && !config_changed(); i++) {
+        if (WiFi.status() != WL_CONNECTED) return;
+        const PortfolioPos& p = s_cfg.port[i];
+        // Skip symbols already covered by the watchlist (UI reuses s_wl_cache directly)
+        bool on_wl = false;
+        for (int j = 0; j < s_cfg.wl_count; j++) {
+            if (s_cfg.wl[j].kind == p.kind && strcasecmp(s_cfg.wl[j].symbol, p.symbol) == 0) {
+                on_wl = true;
+                break;
+            }
+        }
+        if (on_wl) continue;
+
+        WlEntry e;
+        memset(&e, 0, sizeof(e));
+        strncpy(e.symbol, p.symbol, WL_SYMBOL_LEN - 1);
+        e.kind   = p.kind;
+        e.market = p.market;
+
+        AssetData d;
+        memset(&d, 0, sizeof(d));
+        FetchResult fr;
+        if (p.kind == KIND_CRYPTO) {
+            char pair[WL_SYMBOL_LEN + 5];
+            snprintf(pair, sizeof(pair), "%sUSDT", p.symbol);
+            fr = fetch_crypto(pair, p.symbol, d);
+        } else if (app_config_uses_yahoo_quote(e)) {
+            fr = fetch_yahoo_quote(p.symbol, d);
+        } else {
+            const unsigned long elapsed = millis() - s_t_finnhub;
+            if (elapsed < FINNHUB_SPACING_MS) vTaskDelay(pdMS_TO_TICKS(FINNHUB_SPACING_MS - elapsed));
+            fr = fetch_stock(p.symbol, d);
+            s_t_finnhub = millis();
+        }
+        if (fr == FETCH_OK) {
+            DataMessage m;
+            m.type = MSG_PORTFOLIO;
+            m.payload.pulse.slot  = (uint8_t)i;
+            m.payload.pulse.asset = d;
+            task_manager_send(m, 50);
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
 }
 
 // Fetches one due candle series (if any) and notifies the UI. Returns true if it fetched.
@@ -173,7 +285,12 @@ static void fill_watchlist() {
             runtime_report_quote(i, e.symbol, &d, fr, millis());
             if (fr == FETCH_OK) send_asset(MSG_CRYPTO, d);
         } else if (app_config_uses_yahoo_quote(e)) {
-            const FetchResult fr = fetch_yahoo_quote(e.symbol, d);
+            vTaskDelay(pdMS_TO_TICKS(250));   // pace after Yahoo candles request above
+            FetchResult fr = fetch_yahoo_quote(e.symbol, d);
+            if (fr != FETCH_OK && WiFi.status() == WL_CONNECTED && !config_changed()) {
+                vTaskDelay(pdMS_TO_TICKS(350));
+                fr = fetch_yahoo_quote(e.symbol, d);
+            }
             runtime_report_quote(i, e.symbol, &d, fr, millis());
             if (fr == FETCH_OK) send_asset(MSG_CRYPTO, d);
         } else {
@@ -224,6 +341,11 @@ static void task_data(void* p) {
             const unsigned long now = millis();
             s_due_quotes = now;
             s_due_stocks = now;
+            s_due_pulse  = now;
+            s_fill_pulse = true;
+            if (app_config_screen_enabled(s_cfg, SCR_EARNINGS))  { s_fill_earnings = true; s_due_earnings = now; }
+            if (app_config_screen_enabled(s_cfg, SCR_NEWS))      { s_fill_news = true;     s_due_news = now; }
+            if (app_config_screen_enabled(s_cfg, SCR_PORTFOLIO)) { s_fill_port = true;     s_due_port = now; }
             fetch_candles_mark_all_due();
             for (int i = 0; i < s_cfg.wl_count; i++) s_wl_dirty[i] = true;
             s_fill_watchlist = true;
@@ -272,6 +394,19 @@ static void task_data(void* p) {
             vTaskDelay(pdMS_TO_TICKS(250));
         }
 
+        if ((s_fill_pulse || is_due(millis(), s_due_pulse)) && !config_changed()) {
+            s_fill_pulse = false;
+            fetch_pulse_slots();
+            s_due_pulse = millis() + FETCH_STOCKS_MS;
+        }
+
+        if (app_config_screen_enabled(s_cfg, SCR_PORTFOLIO) && s_cfg.port_count > 0 &&
+            (s_fill_port || is_due(millis(), s_due_port)) && !config_changed()) {
+            s_fill_port = false;
+            fetch_portfolio_extra_quotes();
+            s_due_port = millis() + FETCH_STOCKS_MS;
+        }
+
         // Phase 3 (on boot): fill the remaining NASDAQ movers pool without re-fetching
         // already-loaded US watchlist stocks, then enter steady-state periodic updates.
         if (s_fill_movers && !config_changed()) {
@@ -294,7 +429,32 @@ static void task_data(void* p) {
             continue;
         }
 
-        // ---- Steady-state periodic refreshes (only after all screens have loaded) ----
+        // ---- Steady-state periodic refreshes (only after all core screens have loaded) ----
+
+        if (app_config_screen_enabled(s_cfg, SCR_NEWS) &&
+            (s_fill_news || is_due(millis(), s_due_news)) && !config_changed()) {
+            s_fill_news = false;
+            pace_finnhub();
+            const bool ok = (fetch_market_news(s_cfg) == FETCH_OK);
+            s_t_finnhub = millis();
+            s_due_news = millis() + (ok ? FETCH_NEWS_MS : NEWS_RETRY_MS);
+            DataMessage m;
+            m.type = MSG_NEWS;
+            task_manager_send(m, 50);
+            vTaskDelay(pdMS_TO_TICKS(150));
+        }
+
+        if (app_config_screen_enabled(s_cfg, SCR_EARNINGS) &&
+            (s_fill_earnings || is_due(millis(), s_due_earnings)) && !config_changed()) {
+            s_fill_earnings = false;
+            const bool ok = (fetch_earnings_calendar(s_cfg, config_changed) == FETCH_OK);
+            s_t_finnhub = millis();
+            s_due_earnings = millis() + (ok ? FETCH_EARNINGS_MS : EARNINGS_RETRY_MS);
+            DataMessage m;
+            m.type = MSG_EARNINGS;
+            task_manager_send(m, 50);
+            vTaskDelay(pdMS_TO_TICKS(150));
+        }
 
         // Watchlist quotes that do not come from Finnhub: crypto (Binance), non-US stocks (Yahoo)
         if (is_due(millis(), s_due_quotes)) {

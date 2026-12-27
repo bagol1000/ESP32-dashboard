@@ -22,6 +22,7 @@ static const float      EMA20_ALPHA = 2.0f / (20.0f + 1.0f);  // EMA(20) smoothi
 struct CandleWidget {
     CandleSeries s;
     uint8_t      flags;
+    int8_t       trend;   // > 0 up, < 0 down, 0 auto (last.c >= k[0].o)
 };
 
 // Mirrored in tests/host/math.test.mjs
@@ -192,7 +193,7 @@ static void draw_cb(lv_event_t* e) {
 
     // Pre-compute clamped last-price tag box so horizontal grid labels never collide with it
     const float last = s.k[s.count - 1].c;
-    const bool lup = last >= s.k[0].o;
+    const bool lup = (w->trend != 0) ? (w->trend > 0) : (last >= s.k[0].o);
     const lv_coord_t ly = price_to_y(last, lo, hi, y0, plot_h);
     const lv_coord_t tag_h = font_h + 4;
     lv_coord_t tag_y = ly - tag_h / 2;
@@ -370,6 +371,7 @@ lv_obj_t* candles_create(lv_obj_t* parent, lv_coord_t w, lv_coord_t h) {
     if (cw) {
         memset(cw, 0, sizeof(CandleWidget));
         cw->flags = CHART_FLAGS_ALL;
+        cw->trend = 0;
     }
     lv_obj_set_user_data(obj, cw);
 
@@ -392,5 +394,15 @@ void candles_set_flags(lv_obj_t* obj, uint8_t flags) {
     CandleWidget* w = (CandleWidget*)lv_obj_get_user_data(obj);
     if (!w || w->flags == flags) return;
     w->flags = flags;
+    lv_obj_invalidate(obj);
+}
+
+void candles_set_trend(lv_obj_t* obj, int dir) {
+    if (!obj) return;
+    CandleWidget* w = (CandleWidget*)lv_obj_get_user_data(obj);
+    if (!w) return;
+    int8_t t = (dir > 0) ? 1 : (dir < 0) ? -1 : 0;
+    if (w->trend == t) return;
+    w->trend = t;
     lv_obj_invalidate(obj);
 }

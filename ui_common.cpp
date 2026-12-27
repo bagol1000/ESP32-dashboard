@@ -3,12 +3,16 @@
 #include <cmath>
 #include <cstring>
 #include "ui_common.h"
+#include "ui_poster.h"
 #include "app_config.h"
 
 lv_obj_t* g_screens[SCR_COUNT] = {NULL};
 ScreenIndex g_current_scr = SCR_WATCHLIST;
 AppSettings g_ui_cfg;
+uint16_t g_ui_skip_mask = 0;
 
+static lv_obj_t* s_hdr_root     = NULL;
+static lv_obj_t* s_dots_root    = NULL;
 static lv_obj_t* s_hdr_clock    = NULL;
 static lv_obj_t* s_hdr_date     = NULL;
 static UiPill    s_hdr_badge    = {NULL, NULL};
@@ -187,6 +191,7 @@ void ui_init() {
     lv_obj_t* top = lv_layer_top();
 
     lv_obj_t* hdr = filled_rect(top, 0, 0, SCREEN_WIDTH, HEADER_HEIGHT, COL_BG);
+    s_hdr_root = hdr;
     ui_hline(hdr, 0, HEADER_HEIGHT - HAIRLINE_H, SCREEN_WIDTH, COL_DIV);
 
     // 2 px rotation progress bar overlaid on the header hairline (updated 1x/s)
@@ -232,6 +237,7 @@ void ui_init() {
     // page bar: opaque black strip on lv_layer_top; indicators sit at y = 307..310 (px 9..12)
     // so the bottom 9 px (px 0..8, start of every 10-line bounce buffer) stay pure black.
     lv_obj_t* dc = filled_rect(top, 0, SCREEN_HEIGHT - DOTS_HEIGHT, SCREEN_WIDTH, DOTS_HEIGHT, COL_BG);
+    s_dots_root = dc;
     lv_obj_set_flex_flow(dc, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(dc, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
     lv_obj_set_style_pad_top(dc, 1, 0);
@@ -244,6 +250,17 @@ void ui_init() {
     }
 
     if (DBG) Serial.println("[UI] Header+dots init");
+}
+
+void ui_set_chrome_visible(bool visible) {
+    if (s_hdr_root) {
+        if (visible) lv_obj_clear_flag(s_hdr_root, LV_OBJ_FLAG_HIDDEN);
+        else         lv_obj_add_flag(s_hdr_root, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (s_dots_root) {
+        if (visible) lv_obj_clear_flag(s_dots_root, LV_OBJ_FLAG_HIDDEN);
+        else         lv_obj_add_flag(s_dots_root, LV_OBJ_FLAG_HIDDEN);
+    }
 }
 
 static void apply_header_for(ScreenIndex idx) {
@@ -333,9 +350,20 @@ void ui_show_screen(ScreenIndex idx) {
 
 static void navigate_load(ScreenIndex idx, bool forward) {
     if (idx >= SCR_COUNT || !g_screens[idx] || idx == g_current_scr) return;
+    if (g_ui_cfg.ui_style == UI_STYLE_POSTER && ui_poster_is_screen_supported(idx)) {
+        // Poster screen loads via ui_poster_show_* with hard cut (no flash of standard screen)
+        s_anim_busy = false;
+        g_current_scr = idx;
+        if (DBG) Serial.printf("[UI] -> poster screen %d\n", (int)idx);
+        return;
+    }
+    if (ui_poster_is_active()) ui_poster_leave();
     lv_scr_load_anim_t anim = forward ? LV_SCR_LOAD_ANIM_MOVE_LEFT : LV_SCR_LOAD_ANIM_MOVE_RIGHT;
     uint32_t ms = SLIDE_MS;
-    if (g_ui_cfg.transition == TRANS_NONE) { anim = LV_SCR_LOAD_ANIM_NONE; ms = 0; }
+    if (g_ui_cfg.transition == TRANS_NONE || g_ui_cfg.ui_style == UI_STYLE_POSTER) {
+        anim = LV_SCR_LOAD_ANIM_NONE;
+        ms = 0;
+    }
     s_anim_busy  = (ms > 0);
     s_anim_start = millis();
     s_anim_guard = ms + 120;
@@ -391,12 +419,13 @@ bool ui_anim_is_busy() {
 void ui_dots_update() {
     for (int i = 0; i < SCR_COUNT; i++) {
         if (!s_dots[i]) continue;
-        if (!g_screens[i] || !app_config_is_screen_active((ScreenIndex)i)) {
+        const bool active  = (i == (int)g_current_scr);
+        const bool skipped = ((g_ui_skip_mask & (1U << i)) != 0) && !active;
+        if (!g_screens[i] || !app_config_is_screen_active((ScreenIndex)i) || skipped) {
             lv_obj_add_flag(s_dots[i], LV_OBJ_FLAG_HIDDEN);
             continue;
         }
         lv_obj_clear_flag(s_dots[i], LV_OBJ_FLAG_HIDDEN);
-        const bool active = (i == (int)g_current_scr);
         const lv_coord_t w = active ? 22 : 6;
         if (lv_obj_get_width(s_dots[i]) != w) lv_obj_set_width(s_dots[i], w);
         ui_set_bg_color_safe(s_dots[i], active ? COL_WHITE : COL_FAINT);

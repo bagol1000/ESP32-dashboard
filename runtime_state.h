@@ -18,21 +18,24 @@ enum ControlAction : uint8_t {
     CTRL_UNPIN         = 7,
     CTRL_REFRESH       = 8,
     CTRL_STANDBY       = 9,
-    CTRL_CLEAR_OVERLAY = 10
+    CTRL_CLEAR_OVERLAY = 10,
+    CTRL_NIGHT_PREVIEW = 11
 };
 
 enum OverlayCmdType : uint8_t {
-    OVL_CMD_NONE     = 0,
-    OVL_CMD_MESSAGE  = 1,
-    OVL_CMD_POMODORO = 2,
-    OVL_CMD_ALERT    = 3,
-    OVL_CMD_CLEAR    = 4
+    OVL_CMD_NONE        = 0,
+    OVL_CMD_MESSAGE     = 1,
+    OVL_CMD_POMODORO    = 2,
+    OVL_CMD_ALERT       = 3,
+    OVL_CMD_CLEAR       = 4,
+    OVL_CMD_MACRO_ALERT = 5
 };
 
 struct OverlayCmd {
     OverlayCmdType type;
     char           text[64];
     char           label[24];
+    char           detail[40];    // e.g. "F 2.9%  P 3.0%" for OVL_CMD_MACRO_ALERT
     uint32_t       total_sec;
     uint32_t       remaining_sec;
     uint32_t       duration_sec;
@@ -65,6 +68,7 @@ struct RuntimeStatus {
     bool         paused;
     int8_t       pinned_screen;      // -1 when unpinned
     bool         standby;
+    bool         night_active;
     uint8_t      brightness_live;    // 0..255
     uint16_t     dwell_remaining_sec;
     char         chart_symbol[WL_SYMBOL_LEN];
@@ -72,6 +76,7 @@ struct RuntimeStatus {
     bool         wifi_connected;
     bool         loading_watchlist;
     bool         loading_movers;
+    uint16_t     skipped_mask;       // bitmask of screens currently skipped by SmartSkip
     uint8_t      wl_count;
     WlSlotStatus wl[WL_MAX];
 };
@@ -95,8 +100,8 @@ bool runtime_take_standby_cleared();
 
 // Status writers (fast mutex, never contend with lvgl_mux)
 void runtime_set_ui_state(ScreenIndex scr, bool auto_rotate, bool paused, int8_t pinned,
-                          bool standby, uint16_t dwell_rem, const char* chart_sym,
-                          const char* hdr_status, bool wifi_on);
+                          bool standby, bool night_active, uint16_t dwell_rem, const char* chart_sym,
+                          const char* hdr_status, bool wifi_on, uint16_t skipped_mask);
 void runtime_set_loading(bool watchlist, bool movers);
 void runtime_report_quote(int idx, const char* sym, const AssetData* d, FetchResult fr, unsigned long now_ms);
 void runtime_report_candles(int idx, const char* sym, bool ok);

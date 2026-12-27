@@ -32,6 +32,7 @@ static FetchResult fetch_vix(float* out_vix, float* out_prev) {
     if (code != 200) {
         if (DBG) Serial.printf("[Macro] Yahoo VIX HTTP %d\n", code);
         http.end();
+        cli.stop();
         return (code == -1) ? FETCH_TIMEOUT : FETCH_API_ERR;
     }
 
@@ -43,6 +44,7 @@ static FetchResult fetch_vix(float* out_vix, float* out_prev) {
     auto err = deserializeJson(doc, http.getStream(),
                                DeserializationOption::Filter(filter));
     http.end();
+    cli.stop();
 
     if (err) {
         if (DBG) Serial.printf("[Macro] Yahoo VIX JSON err: %s\n", err.c_str());
@@ -74,6 +76,7 @@ static FetchResult fetch_fg(int* out_val, int* out_yest, int* out_week, char* ou
     if (code != 200) {
         if (DBG) Serial.printf("[Macro] Crypto F&G HTTP %d\n", code);
         http.end();
+        cli.stop();
         return (code == -1) ? FETCH_TIMEOUT : FETCH_API_ERR;
     }
 
@@ -85,6 +88,7 @@ static FetchResult fetch_fg(int* out_val, int* out_yest, int* out_week, char* ou
     auto err = deserializeJson(doc, http.getStream(),
                                DeserializationOption::Filter(filter));
     http.end();
+    cli.stop();
 
     if (err) {
         if (DBG) Serial.printf("[Macro] Crypto F&G JSON err: %s\n", err.c_str());

@@ -3,14 +3,124 @@
 #include <cstring>
 #include <cstdio>
 #include <cctype>
+#include "esp_heap_caps.h"
 #include "app_config.h"
+
+extern "C" {
+bool example_lvgl_lock(int timeout_ms);
+void example_lvgl_unlock(void);
+}
 
 const char* const APP_INTERVALS[APP_INTERVAL_COUNT] = {"1m", "5m", "15m", "30m", "1h", "1d"};
 const char* const APP_THEMES[THEME_COUNT]           = {"neon", "classic", "colorblind", "custom"};
 const char* const APP_TRANSITIONS[TRANS_COUNT]      = {"slide", "none"};
+const char* const APP_UI_STYLES[UI_STYLE_COUNT]     = {"standard", "poster"};
+const char* const APP_NIGHT_BEHAVIORS[NIGHT_BEHAVIOR_COUNT] = {"off", "dim", "ambient"};
+const char* const APP_ALERT_DIRS[ALERT_DIR_COUNT]   = {"above", "below", "move"};
+const char* const APP_CAL_ALERT_MODES[CAL_ALERT_MODE_COUNT] = {"highlight", "overlay"};
 const char* const APP_WL_STYLES[WL_STYLE_COUNT]         = {"grid", "cards"};
 const char* const APP_WL_CHART_TYPES[WL_CHART_COUNT]    = {"sparkline", "candles"};
-const char* const APP_SCREEN_NAMES[SCR_COUNT]           = {"watchlist", "macro", "calendar", "movers", "heatmap", "chart"};
+const char* const APP_SCREEN_NAMES[SCR_COUNT]           = {
+    "watchlist", "macro", "calendar", "movers", "heatmap", "chart", "pulse", "earnings", "portfolio", "news"
+};
+
+static const PulseMeta PULSE_TABLE[] = {
+    {"spx",    "S&P 500",    "INDICES", "^GSPC",    "",  2},
+    {"ndx",    "NASDAQ 100", "INDICES", "^NDX",     "",  2},
+    {"wig20",  "WIG20",      "INDICES", "WIG20.WA", "",  2},
+    {"dax",    "DAX",        "INDICES", "^GDAXI",   "",  2},
+    {"nikkei", "NIKKEI 225", "INDICES", "^N225",    "",  1},
+    {"gold",   "GOLD",       "COMMOD",  "GC=F",     "",  2},
+    {"silver", "SILVER",     "COMMOD",  "SI=F",     "",  2},
+    {"wti",    "WTI OIL",    "COMMOD",  "CL=F",     "",  2},
+    {"copper", "COPPER",     "COMMOD",  "HG=F",     "",  2},
+    {"usdpln", "USD/PLN",    "FX",      "PLN=X",    "",  4},
+    {"eurpln", "EUR/PLN",    "FX",      "EURPLN=X", "",  4},
+    {"dxy",    "DXY",        "FX",      "DX-Y.NYB", "",  2},
+    {"us10y",  "US 10Y",     "BONDS",   "^TNX",     "%", 2},
+    {"btcd",   "BTC DOM",    "FX",      NULL,       "%", 1},
+    {"pl10y",  "PL 10Y",     "BONDS",   NULL,       "%", 2},
+    {"de10y",  "DE 10Y",     "BONDS",   NULL,       "%", 2},
+};
+
+const PulseMeta* app_config_pulse_meta(const char* id) {
+    if (!id || !id[0]) return NULL;
+    for (unsigned i = 0; i < sizeof(PULSE_TABLE) / sizeof(PULSE_TABLE[0]); i++) {
+        if (strcasecmp(PULSE_TABLE[i].id, id) == 0) return &PULSE_TABLE[i];
+    }
+    return NULL;
+}
+
+static void set_v24_defaults(AppSettings& c) {
+    for (int i = 0; i < 7; i++) c.screen_dwell[i] = c.rotation_sec ? c.rotation_sec : 15;
+    c.smart_skip_enabled = 0;
+    c.smart_skip_flags   = SKIP_FLAG_MOVERS_CLOSED | SKIP_FLAG_HEATMAP_CLOSED | SKIP_FLAG_EMPTY_CALENDAR;
+    c.bm_enabled         = 0;
+    c.bm_threshold_pct   = 5;
+    c.bm_duration_sec    = 20;
+    c.bm_interrupt       = 1;
+    c.alert_count        = 0;
+    memset(c.alerts, 0, sizeof(c.alerts));
+    static const char* const def_pulse[PULSE_SLOTS] = {"spx", "ndx", "wig20", "gold", "usdpln", "us10y"};
+    for (int i = 0; i < PULSE_SLOTS; i++) {
+        strncpy(c.pulse_slots[i], def_pulse[i], sizeof(c.pulse_slots[i]) - 1);
+        c.pulse_slots[i][sizeof(c.pulse_slots[i]) - 1] = '\0';
+    }
+}
+
+static void set_v25_defaults(AppSettings& c) {
+    // New v25 screens (earnings, portfolio, news) start disabled until activated in the app
+    c.active_mask    &= (uint8_t)0x7F;   // clear bit 7 (SCR_EARNINGS)
+    c.active_mask_hi  = 0;               // clear SCR_PORTFOLIO (8) & SCR_NEWS (9)
+    const uint8_t d   = c.rotation_sec ? c.rotation_sec : 15;
+    for (int i = 0; i < 3; i++) c.screen_dwell_v25[i] = d;
+    c.cal_alert_enabled   = 0;
+    c.cal_alert_mode      = CAL_ALERT_HIGHLIGHT;
+    c.cal_alert_lead_min  = 15;
+    c.cal_alert_high_only = 1;
+    c.earn_days_before    = 7;
+    c.earn_custom_count   = 0;
+    memset(c.earn_custom, 0, sizeof(c.earn_custom));
+    c.port_count          = 0;
+    memset(c.port, 0, sizeof(c.port));
+    c.news_cats           = NEWS_CAT_GENERAL | NEWS_CAT_CRYPTO;
+    c.news_count          = 4;
+}
+
+uint16_t app_config_active_mask(const AppSettings& c) {
+    return (uint16_t)c.active_mask | ((uint16_t)(c.active_mask_hi & 0x03U) << 8);
+}
+
+bool app_config_screen_enabled(const AppSettings& c, ScreenIndex idx) {
+    if (idx >= SCR_COUNT) return false;
+    return (app_config_active_mask(c) & (uint16_t)(1U << (int)idx)) != 0;
+}
+
+void app_config_set_screen_enabled(AppSettings& c, ScreenIndex idx, bool on) {
+    if (idx >= SCR_COUNT) return;
+    if ((int)idx < 8) {
+        const uint8_t bit = (uint8_t)(1U << (int)idx);
+        if (on) c.active_mask |= bit;
+        else    c.active_mask &= (uint8_t)~bit;
+    } else {
+        const uint8_t bit = (uint8_t)(1U << ((int)idx - 8));
+        if (on) c.active_mask_hi |= bit;
+        else    c.active_mask_hi &= (uint8_t)~bit;
+    }
+}
+
+uint8_t app_config_screen_dwell(const AppSettings& c, ScreenIndex idx) {
+    if (idx >= SCR_COUNT) return c.rotation_sec ? c.rotation_sec : 15;
+    uint8_t v = ((int)idx < 7) ? c.screen_dwell[(int)idx] : c.screen_dwell_v25[(int)idx - 7];
+    if (v < 5) v = c.rotation_sec ? c.rotation_sec : 15;
+    return v;
+}
+
+void app_config_set_screen_dwell(AppSettings& c, ScreenIndex idx, uint8_t sec) {
+    if (idx >= SCR_COUNT) return;
+    if ((int)idx < 7) c.screen_dwell[(int)idx] = sec;
+    else              c.screen_dwell_v25[(int)idx - 7] = sec;
+}
 
 // Base palettes (all fills pre-mixed opaque RGB, no alpha blending)
 static const UiPalette PAL_DARK = {
@@ -114,7 +224,7 @@ static void set_defaults(AppSettings& c) {
     c.brightness      = 255;
     c.rotation_sec    = 15;
     c.auto_rotate     = 1;
-    c.active_mask     = (1 << SCR_COUNT) - 1;
+    c.active_mask     = 0x7F;              // screens 0..6 enabled by default; v25 screens opt-in
     c.theme           = 0;
     c.light_mode      = (UI_LIGHT_MODE == 1) ? 1 : 0;
     c.transition      = TRANS_SLIDE;
@@ -128,6 +238,18 @@ static void set_defaults(AppSettings& c) {
     c.custom_up       = 0x00E07A;
     c.custom_down     = 0xFF4757;
     c.custom_accent   = 0xF5B041;
+    c.ui_style        = UI_STYLE_STANDARD;
+    c.night_enabled   = 0;
+    c.night_start_min = 22 * 60 + 30;
+    c.night_end_min   = 7 * 60;
+    c.night_behavior  = NIGHT_AMBIENT;
+    c.night_dim_pct   = 15;
+    c.night_sym_count = 2;
+    strcpy(c.night_syms[0], "BTC");
+    strcpy(c.night_syms[1], "NVDA");
+    c.vix_jitter      = 1;
+    set_v24_defaults(c);
+    set_v25_defaults(c);
 
     static const char* const stocks[] = {"NVDA", "GOOG", "META", "AMZN", "TEM", "US100", "CDR.WA"};
     app_config_make_entry("BTC", true, c.wl[0]);
@@ -249,8 +371,8 @@ static bool validate(AppSettings& c, char* err, size_t sz) {
     if (c.rotation_sec < 5 || c.rotation_sec > 120) return fail(err, sz, "rotation_sec must be 5..120");
     if (c.chart_dwell_sec < 2 || c.chart_dwell_sec > 60) return fail(err, sz, "chart.dwell_sec must be 2..60");
     c.auto_rotate = c.auto_rotate ? 1 : 0;
-    c.active_mask &= (uint8_t)((1 << SCR_COUNT) - 1);
-    if (c.active_mask == 0) return fail(err, sz, "at least one screen must stay enabled");
+    c.active_mask_hi &= 0x03U;
+    if (app_config_active_mask(c) == 0) return fail(err, sz, "at least one screen must stay enabled");
     if (c.theme >= THEME_COUNT) return fail(err, sz, "unknown theme");
     c.light_mode = c.light_mode ? 1 : 0;
     if (c.transition >= TRANS_COUNT) return fail(err, sz, "unknown transition");
@@ -263,6 +385,106 @@ static bool validate(AppSettings& c, char* err, size_t sz) {
     if (c.wl_chart_type >= WL_CHART_COUNT) return fail(err, sz, "unknown watchlist_layout.chart_type");
     c.chart_flags &= CHART_FLAGS_ALL;
     if (c.orientation != 90 && c.orientation != 270) return fail(err, sz, "orientation must be 90 or 270");
+    if (c.ui_style >= UI_STYLE_COUNT) c.ui_style = UI_STYLE_STANDARD;
+    c.night_enabled = c.night_enabled ? 1 : 0;
+    if (c.night_start_min >= 1440) c.night_start_min = 22 * 60 + 30;
+    if (c.night_end_min >= 1440)   c.night_end_min   = 7 * 60;
+    if (c.night_behavior >= NIGHT_BEHAVIOR_COUNT) c.night_behavior = NIGHT_AMBIENT;
+    if (c.night_dim_pct < 5)  c.night_dim_pct = 5;
+    if (c.night_dim_pct > 30) c.night_dim_pct = 30;
+    if (c.night_sym_count > 2) c.night_sym_count = 2;
+    for (int i = 0; i < 2; i++) {
+        c.night_syms[i][WL_SYMBOL_LEN - 1] = '\0';
+        for (char* p = c.night_syms[i]; *p; p++) *p = (char)toupper((unsigned char)*p);
+    }
+    for (int i = c.night_sym_count; i < 2; i++) c.night_syms[i][0] = '\0';
+    c.vix_jitter = c.vix_jitter ? 1 : 0;
+
+    for (int i = 0; i < SCR_COUNT; i++) {
+        uint8_t v = ((i < 7) ? c.screen_dwell[i] : c.screen_dwell_v25[i - 7]);
+        if (v == 0) v = c.rotation_sec;
+        else if (v < 5) v = 5;
+        else if (v > 120) v = 120;
+        app_config_set_screen_dwell(c, (ScreenIndex)i, v);
+    }
+    c.cal_alert_enabled   = c.cal_alert_enabled ? 1 : 0;
+    if (c.cal_alert_mode >= CAL_ALERT_MODE_COUNT) c.cal_alert_mode = CAL_ALERT_HIGHLIGHT;
+    if (c.cal_alert_lead_min < 5)  c.cal_alert_lead_min = 5;
+    if (c.cal_alert_lead_min > 60) c.cal_alert_lead_min = 60;
+    c.cal_alert_high_only = c.cal_alert_high_only ? 1 : 0;
+
+    if (c.earn_days_before < 1)  c.earn_days_before = 1;
+    if (c.earn_days_before > 30) c.earn_days_before = 30;
+    if (c.earn_custom_count > EARN_CUSTOM_MAX) c.earn_custom_count = EARN_CUSTOM_MAX;
+    {
+        int out_n = 0;
+        for (int i = 0; i < c.earn_custom_count; i++) {
+            WlEntry tmp;
+            c.earn_custom[i][WL_SYMBOL_LEN - 1] = '\0';
+            if (!app_config_make_entry(c.earn_custom[i], false, tmp)) continue;
+            bool dup = false;
+            for (int j = 0; j < out_n; j++) if (strcmp(c.earn_custom[j], tmp.symbol) == 0) { dup = true; break; }
+            if (dup) continue;
+            strncpy(c.earn_custom[out_n], tmp.symbol, WL_SYMBOL_LEN - 1);
+            c.earn_custom[out_n][WL_SYMBOL_LEN - 1] = '\0';
+            out_n++;
+        }
+        c.earn_custom_count = (uint8_t)out_n;
+        for (int i = out_n; i < EARN_CUSTOM_MAX; i++) c.earn_custom[i][0] = '\0';
+    }
+
+    if (c.port_count > PORT_MAX) c.port_count = PORT_MAX;
+    {
+        int out_n = 0;
+        for (int i = 0; i < c.port_count; i++) {
+            WlEntry tmp;
+            c.port[i].symbol[WL_SYMBOL_LEN - 1] = '\0';
+            const bool is_c = (c.port[i].kind == KIND_CRYPTO);
+            if (!app_config_make_entry(c.port[i].symbol, is_c, tmp)) continue;
+            if (!(c.port[i].qty > 0.0f) || !(c.port[i].avg_cost > 0.0f)) continue;
+            PortfolioPos p;
+            memset(&p, 0, sizeof(p));
+            strncpy(p.symbol, tmp.symbol, WL_SYMBOL_LEN - 1);
+            p.kind     = tmp.kind;
+            p.market   = tmp.market;
+            p.qty      = c.port[i].qty;
+            p.avg_cost = c.port[i].avg_cost;
+            c.port[out_n++] = p;
+        }
+        c.port_count = (uint8_t)out_n;
+        for (int i = out_n; i < PORT_MAX; i++) memset(&c.port[i], 0, sizeof(PortfolioPos));
+    }
+
+    c.news_cats &= NEWS_CATS_ALL;
+    if (c.news_cats == 0) c.news_cats = NEWS_CAT_GENERAL;
+    if (c.news_count < 3) c.news_count = 3;
+    if (c.news_count > 4) c.news_count = 4;
+    c.smart_skip_enabled = c.smart_skip_enabled ? 1 : 0;
+    c.smart_skip_flags  &= SKIP_FLAGS_ALL;
+    c.bm_enabled         = c.bm_enabled ? 1 : 0;
+    if (c.bm_threshold_pct < 2)  c.bm_threshold_pct = 2;
+    if (c.bm_threshold_pct > 50) c.bm_threshold_pct = 50;
+    if (c.bm_duration_sec < 5)   c.bm_duration_sec  = 5;
+    if (c.bm_duration_sec > 60)  c.bm_duration_sec  = 60;
+    c.bm_interrupt       = c.bm_interrupt ? 1 : 0;
+    if (c.alert_count > PRICE_ALERTS_MAX) c.alert_count = PRICE_ALERTS_MAX;
+    for (int i = 0; i < c.alert_count; i++) {
+        c.alerts[i].symbol[WL_SYMBOL_LEN - 1] = '\0';
+        for (char* p = c.alerts[i].symbol; *p; p++) *p = (char)toupper((unsigned char)*p);
+        if (c.alerts[i].dir >= ALERT_DIR_COUNT) c.alerts[i].dir = ALERT_DIR_ABOVE;
+        c.alerts[i].enabled = c.alerts[i].enabled ? 1 : 0;
+        if (!(c.alerts[i].target > 0.0f)) c.alerts[i].enabled = 0;
+    }
+    for (int i = c.alert_count; i < PRICE_ALERTS_MAX; i++) memset(&c.alerts[i], 0, sizeof(PriceAlertRule));
+    static const char* const def_pulse[PULSE_SLOTS] = {"spx", "ndx", "wig20", "gold", "usdpln", "us10y"};
+    for (int i = 0; i < PULSE_SLOTS; i++) {
+        c.pulse_slots[i][sizeof(c.pulse_slots[i]) - 1] = '\0';
+        for (char* p = c.pulse_slots[i]; *p; p++) *p = (char)tolower((unsigned char)*p);
+        if (!app_config_pulse_meta(c.pulse_slots[i])) {
+            strncpy(c.pulse_slots[i], def_pulse[i], sizeof(c.pulse_slots[i]) - 1);
+            c.pulse_slots[i][sizeof(c.pulse_slots[i]) - 1] = '\0';
+        }
+    }
     c.custom_up     &= 0xFFFFFFU;
     c.custom_down   &= 0xFFFFFFU;
     c.custom_accent &= 0xFFFFFFU;
@@ -281,11 +503,26 @@ static bool validate(AppSettings& c, char* err, size_t sz) {
     return true;
 }
 
-static void save(const AppSettings& c) {
+static void save(const AppSettings& c, bool with_lvgl_lock) {
+    // Pause LVGL across NVS flash writes: esp_flash_write disables non-IRAM interrupts (including
+    // the RGB bounce-buffer ISR), so holding lvgl_mux prevents mid-flush collisions and lets
+    // lvgl_port_rgb_restart() re-lock GDMA cleanly at VSYNC before LVGL resumes.
+    const bool locked = with_lvgl_lock && example_lvgl_lock(-1);
+    if (locked) vTaskDelay(pdMS_TO_TICKS(35));
     s_prefs.begin("finboard", false);
-    s_prefs.putUChar("fw_ver", FIRMWARE_NVS_VER);
+    if (s_prefs.getUChar("fw_ver", 0) != FIRMWARE_NVS_VER) {
+        s_prefs.putUChar("fw_ver", FIRMWARE_NVS_VER);
+    }
     s_prefs.putBytes("cfg", &c, sizeof(c));
     s_prefs.end();
+    if (locked) {
+        vTaskDelay(pdMS_TO_TICKS(35));
+        lvgl_port_rgb_restart();
+        vTaskDelay(pdMS_TO_TICKS(65));
+        example_lvgl_unlock();
+    } else {
+        lvgl_port_rgb_restart();
+    }
 }
 
 void app_config_init() {
@@ -293,18 +530,56 @@ void app_config_init() {
     set_defaults(s_cfg);
 
     AppSettings stored;
+    memset(&stored, 0, sizeof(stored));
     s_prefs.begin("finboard", true);
     const uint8_t ver = s_prefs.getUChar("fw_ver", 0);
     const size_t  len = s_prefs.getBytes("cfg", &stored, sizeof(stored));
     s_prefs.end();
 
+    const size_t v20_size = offsetof(AppSettings, ui_style);
+    const size_t v21_size = offsetof(AppSettings, night_enabled);
+    const size_t v22_size = offsetof(AppSettings, vix_jitter);
+    const size_t v23_size = offsetof(AppSettings, screen_dwell);
+    const size_t v24_size = offsetof(AppSettings, active_mask_hi);
     if (ver == FIRMWARE_NVS_VER && len == sizeof(stored) && validate(stored, NULL, 0)) {
         s_cfg = stored;
-        if (DBG) Serial.printf("[Config] Loaded: bright=%d rot=%ds interval=%s wl=%d mode=%s\n",
+        if (DBG) Serial.printf("[Config] Loaded: bright=%d rot=%ds interval=%s wl=%d mode=%s style=%s night=%d\n",
                                s_cfg.brightness, s_cfg.rotation_sec, s_cfg.interval, s_cfg.wl_count,
-                               s_cfg.light_mode ? "light" : "dark");
+                               s_cfg.light_mode ? "light" : "dark",
+                               APP_UI_STYLES[s_cfg.ui_style < UI_STYLE_COUNT ? s_cfg.ui_style : 0],
+                               (int)s_cfg.night_enabled);
+    } else if ((ver == 20 && len >= v20_size && len <= sizeof(stored)) ||
+               (ver == 21 && len >= v21_size && len <= sizeof(stored)) ||
+               (ver == 22 && len >= v22_size && len <= sizeof(stored)) ||
+               (ver == 23 && len >= v23_size && len <= sizeof(stored)) ||
+               (ver == 24 && len >= v24_size && len <= sizeof(stored))) {
+        if (ver == 20) stored.ui_style = UI_STYLE_STANDARD;
+        if (ver <= 21) {
+            stored.night_enabled   = 0;
+            stored.night_start_min = 22 * 60 + 30;
+            stored.night_end_min   = 7 * 60;
+            stored.night_behavior  = NIGHT_AMBIENT;
+            stored.night_dim_pct   = 15;
+            stored.night_sym_count = 2;
+            strcpy(stored.night_syms[0], "BTC");
+            strcpy(stored.night_syms[1], "NVDA");
+        }
+        if (ver <= 22) stored.vix_jitter = 1;
+        if (ver <= 23) {
+            set_v24_defaults(stored);
+            stored.active_mask |= (uint8_t)(1U << SCR_PULSE);
+        }
+        set_v25_defaults(stored);
+        if (validate(stored, NULL, 0)) {
+            s_cfg = stored;
+            save(s_cfg, false);
+            if (DBG) Serial.printf("[Config] Migrated NVS v%d -> v%d\n", (int)ver, FIRMWARE_NVS_VER);
+        } else {
+            save(s_cfg, false);
+            if (DBG) Serial.printf("[Config] NVS reset to defaults (v%d)\n", FIRMWARE_NVS_VER);
+        }
     } else {
-        save(s_cfg);
+        save(s_cfg, false);
         if (DBG) Serial.printf("[Config] NVS reset to defaults (v%d)\n", FIRMWARE_NVS_VER);
     }
 
@@ -343,18 +618,29 @@ void app_config_get(AppSettings& out) {
 
 uint32_t app_config_generation() { return s_generation; }
 
+static AppSettings* s_set_tmp = NULL;
+
 bool app_config_set(const AppSettings& in, char* err, size_t err_sz) {
-    AppSettings c = in;
-    if (!validate(c, err, err_sz)) return false;
+    // Validate in PSRAM so callers (e.g. task_api) never keep two copies of AppSettings on stack
+    if (!s_set_tmp) s_set_tmp = (AppSettings*)heap_caps_calloc(1, sizeof(AppSettings), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    AppSettings* cp = s_set_tmp;
+    AppSettings  stack_fallback;
+    if (!cp) cp = &stack_fallback;
+    *cp = in;
+    if (!validate(*cp, err, err_sz)) return false;
 
     xSemaphoreTake(s_mux, portMAX_DELAY);
-    const bool changed = memcmp(&c, &s_cfg, sizeof(c)) != 0;
+    const bool changed = memcmp(cp, &s_cfg, sizeof(*cp)) != 0;
     if (changed) {
-        s_cfg = c;
-        save(c);
-        s_generation++;
+        s_cfg = *cp;
     }
     xSemaphoreGive(s_mux);
+
+    if (changed) {
+        // Release s_mux before save() takes lvgl_mux to preserve strict lock ordering.
+        save(*cp, true);
+        s_generation++;
+    }
     if (DBG && changed) Serial.printf("[Config] Updated (generation %lu)\n", (unsigned long)s_generation);
     return true;
 }
@@ -377,6 +663,5 @@ bool app_config_needs_reboot(const AppSettings& c) {
 }
 
 bool app_config_is_screen_active(ScreenIndex idx) {
-    if (idx >= SCR_COUNT) return false;
-    return (s_cfg.active_mask & (1 << idx)) != 0;
+    return app_config_screen_enabled(s_cfg, idx);
 }

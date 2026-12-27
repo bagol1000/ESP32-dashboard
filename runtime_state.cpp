@@ -127,8 +127,8 @@ bool runtime_take_standby_cleared() {
 }
 
 void runtime_set_ui_state(ScreenIndex scr, bool auto_rotate, bool paused, int8_t pinned,
-                          bool standby, uint16_t dwell_rem, const char* chart_sym,
-                          const char* hdr_status, bool wifi_on) {
+                          bool standby, bool night_active, uint16_t dwell_rem, const char* chart_sym,
+                          const char* hdr_status, bool wifi_on, uint16_t skipped_mask) {
     if (!s_mux) return;
     xSemaphoreTake(s_mux, portMAX_DELAY);
     s_st.current_screen      = (uint8_t)scr;
@@ -136,8 +136,10 @@ void runtime_set_ui_state(ScreenIndex scr, bool auto_rotate, bool paused, int8_t
     s_st.paused              = paused;
     s_st.pinned_screen       = pinned;
     s_st.standby             = standby;
+    s_st.night_active        = night_active;
     s_st.dwell_remaining_sec = dwell_rem;
     s_st.wifi_connected      = wifi_on;
+    s_st.skipped_mask        = skipped_mask;
     if (chart_sym) {
         strncpy(s_st.chart_symbol, chart_sym, WL_SYMBOL_LEN - 1);
         s_st.chart_symbol[WL_SYMBOL_LEN - 1] = '\0';

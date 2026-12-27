@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>LCD 820 × 320, styl Plakatowy</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anton&family=Archivo:wdth,wght@100,700;100,800&display=swap">
+<style>body{margin:0}</style>
+</helmet>
+<canvas ref="{{cv}}" role="img" aria-label="{{al}}" width="820" height="320" style="display: block; width: 820px; height: 320px; background: #000"></canvas>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":820,"height":320}}'>
+class Component extends DCLogic {
+  // All data comes from Lcd in one object, so both LCD styles show the same numbers.
+  renderVals() { clearTimeout(this.q); this.q = setTimeout(() => this.up(), 0); return { cv: (e) => { this.c = e; }, al: 'Ekran płytki, styl Plakatowy: ' + ((this.props.d || {}).screen || 'watch') }; }
+  componentDidMount() {
+    this.mq = matchMedia('(prefers-reduced-motion: reduce)'); this.T0 = performance.now(); this.old = {}; this.hit = {};
+    this.lf = () => this.draw(); document.fonts.addEventListener('loadingdone', this.lf);
+    Promise.all(['120px Anton', '700 20px Archivo', '800 20px Archivo'].map((f) => document.fonts.load(f, 'AŁż1'))).then(this.lf).catch(() => {});
+    this.up(); let last = 0; const L = (t) => { this.raf = requestAnimationFrame(L); const d = this.props.d; if (!d || !d.anim || this.mq.matches || t - last < 48) return; last = t; this.draw(); }; this.raf = requestAnimationFrame(L);
+  }
+  componentDidUpdate() { this.up(); }
+  componentWillUnmount() { clearTimeout(this.q); cancelAnimationFrame(this.raf); document.fonts.removeEventListener('loadingdone', this.lf); }
+  up() {
+    const d = this.props.d; if (!d || !this.hit) return; const n = performance.now(), k = d.screen + '|' + d.el;
+    if (k !== this.k) { this.k = k; this.at = n; }
+    (d.tiles || []).forEach((t) => { if (this.old[t.s] && this.old[t.s] !== t.v) this.hit[t.s] = n; this.old[t.s] = t.v; });
+    this.draw();
+  }
+  // ---- helpers
+  rgb(c) { return [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16)); }
+  mix(a, b, t) { const p = this.rgb(a), q = this.rgb(b); return '#' + p.map((v, i) => Math.round(v + (q[i] - v) * t).toString(16).padStart(2, '0')).join(''); }
+  lum(h) { const c = this.rgb(h).map((v) => v / 255).map((v) => v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; }
+  cr(a, b) { const x = this.lum(a), y = this.lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); }
+  // a theme colour becomes a solid field: f field, s chart on it, p elapsed part, i ink, b bright on black
+  field(c, white) {
+    let f = c, i = '#04140B';
+    if (white) for (let k = 0; k <= 0.55; k += 0.05) { const q = this.rgb(c), m = Math.max(...q), z = '#' + q.map((v) => Math.round(Math.max(0, m - (m - v) * (1 + k)) * (1 - 0.28 * k)).toString(16).padStart(2, '0')).join(''); if (this.cr('#FFFFFF', z) >= 4.5) { f = z; i = '#FFFFFF'; break; } }
+    const w = i === '#FFFFFF'; let b = c; for (let k = 0.1; this.cr(b, '#000000') < 6 && k < 0.8; k += 0.1) b = this.mix(c, '#FFFFFF', k);
+    return { f, i, s: w ? this.mix(f, '#000000', 0.17) : this.mix(f, '#FFFFFF', 0.16), p: w ? this.mix(f, '#000000', 0.38) : this.mix(f, '#FFFFFF', 0.46), b, d1: this.mix(f, '#000000', w ? 0.36 : 0.5), d2: this.mix(f, '#000000', 0.68), hi: w ? this.mix(f, c, 0.7) : this.mix(f, '#FFFFFF', 0.46) };
+  }
+  en(s) { return String(s ?? '--').replace(/[\s\u00a0]/g, '\u0001').replace(',', '.').replace(/\u0001/g, ','); }
+  pc(v, n = 2) { return (v < 0 ? '−' : '+') + Math.abs(v).toFixed(n); }
+  mon(v, n = 0) { const [a, b] = Math.abs(v).toFixed(n).split('.'); return a.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (b ? '.' + b : ''); }
+  // text placed like CSS top + line-height 1; o: r right aligned, c centred, m max width
+  t(g, s, x, y, z, c, o = {}) {
+    const W = o.w || 0, fam = (q) => W ? `${W} ${q}px Archivo, 'Arial Black', sans-serif` : `${q}px Anton, Impact, sans-serif`; s = String(s);
+    if ('letterSpacing' in g) g.letterSpacing = (o.ls || 0) + 'px';
+    g.font = fam(z); let m = g.measureText(s).width; if (o.m && m > o.m) { const q = Math.floor(z * o.m / m); y += (z - q) * (o.top ? 0 : o.bot ? 0.92 : 0.5); z = q; g.font = fam(z); m = g.measureText(s).width; }
+    g.textAlign = o.r ? 'right' : o.c ? 'center' : 'left'; g.textBaseline = 'alphabetic'; g.fillStyle = c; const A = W ? 0.834 : 0.9236; g.fillText(s, x, Math.round(y + z * A)); if ('letterSpacing' in g) g.letterSpacing = '0px'; return { w: m, z, y };
+  }
+  a(g, s, x, y, c, o = {}) { return this.t(g, s, x, y, o.z || 19, c, { w: 700, ...o }); }
+  rc(g, c, x, y, w, h) { g.fillStyle = c; g.fillRect(x, y, w, h); }
+  poly(g, p, c) { g.fillStyle = c; g.beginPath(); p.forEach((q) => g.lineTo(q[0], q[1])); g.closePath(); g.fill(); }
+  clip(g, x, y, w, h, fn) { g.save(); g.beginPath(); g.rect(x, y, w, h); g.clip(); fn(); g.restore(); }
+  wrap(g, s, z, w, n, arch) { g.font = arch ? `${arch} ${z}px Archivo, sans-serif` : `${z}px Anton, Impact, sans-serif`; const L = []; let l = ''; for (const q of s.split(/\s+/)) { const k = l ? l + ' ' + q : q; if (l && g.measureText(k).width > w) { L.push(l); l = q; } else l = k; } L.push(l); return n && L.length > n ? null : L; }
+  draw() {
+    const d = this.props.d, c = this.c; if (!d || !c) return; const g = c.getContext('2d'), now = performance.now();
+    const mv = d.anim && !(this.mq && this.mq.matches), t = mv ? (now - (this.T0 || 0)) / 1000 : 6.2; this.mv = mv;
+    const el = d.el + (mv && d.run ? Math.min(1.1, (now - (this.at || now)) / 1000) : 0); this.pr = Math.max(0, Math.min(1, el / (d.dur || 15)));
+    this.U = this.field(d.up); this.D = this.field(d.down, true); this.A = d.accent;
+    this.rc(g, '#000', 0, 0, 820, 320); const f = this['s_' + d.screen]; if (f) f.call(this, g, d, t);
+  }
+  foot(g, d, t, name) {
+    const st = d.mkt || ['LIVE', 1], c = st[1] === 1 ? this.U.b : st[1] === 2 ? '#FFCF0D' : '#A9B8AF';
+    this.a(g, d.clock, 14, 286, '#FFFFFF'); this.a(g, d.date, 72, 286, '#A9B8AF'); this.a(g, `${name} ${d.pos}`, 340, 286, '#A9B8AF');
+    const w = this.a(g, st[0], 806, 286, c, { r: 1 }).w; g.fillStyle = c; g.beginPath(); g.arc(806 - w - 14, 295, 4.6 + (st[1] === 1 ? Math.sin(t * 4) * 1.4 : 0), 0, 7); g.fill();
+  }
+  mark(g, x, y, e, c) { g.fillStyle = c; g.strokeStyle = c; g.lineWidth = 3; if (e === 'O') { g.beginPath(); g.arc(x, y, 7, 0, 7); g.fill(); } else if (e === 'P') { g.beginPath(); g.arc(x, y, 5.5, 0, 7); g.stroke(); g.beginPath(); g.arc(x, y, 7, Math.PI / 2, Math.PI * 1.5); g.fill(); } else g.strokeRect(x - 5.5, y - 5.5, 11, 11); }
+  chart(g, T, K, x, y, w, h, X, ohlc, t0 = 0.36) {
+    const a = T.a, lo = Math.min(...a), hi = Math.max(...a), H = h * (1 - t0) - 6, y0 = y + h, N = (v) => (v - lo) / ((hi - lo) || 1);
+    if (ohlc) { const n = a.length - 1, s = w / n; for (let i = 0; i < n; i++) { const o = N(a[i]), c = N(a[i + 1]), e = 0.05 + ((i * 37) % 7) / 90, px = Math.round(x + i * s), cw = Math.max(3, Math.round(s) - 2), A = y0 - 4 - Math.max(o, c) * H, B = y0 - 4 - Math.min(o, c) * H; g.fillStyle = px + cw <= X ? K.p : K.s; g.fillRect(px + (cw >> 1) - 1, Math.round(A - e * H), 2, Math.round(B - A + 2 * e * H)); g.fillRect(px, Math.round(A), cw, Math.max(3, Math.round(B - A))); if (c < o && B - A > 6 && cw > 5) { g.fillStyle = K.f; g.fillRect(px + 2, Math.round(A) + 2, cw - 4, Math.round(B - A) - 4); } } return; }
+    const f = (q) => { const u = (q - x) / w * (a.length - 1), i = Math.min(a.length - 2, Math.floor(u)); return y0 - 6 - N(a[i] + (a[i + 1] - a[i]) * (u - i)) * H * 0.94; };
+    const S = (x1, c) => { if (x1 <= x) return; x1 = Math.min(x1, x + w); g.fillStyle = c; g.beginPath(); g.moveTo(x, y0); for (let q = x; q < x1; q += 4) g.lineTo(q, f(q)); g.lineTo(x1, f(x1)); g.lineTo(x1, y0); g.fill(); }; S(x + w, K.s); S(X, K.p);
+  }
+  look(T) { const K = T.p < 0 ? this.D : this.U; if (T.e !== 'C') return K; return { f: '#101412', s: this.mix('#101412', K.b, 0.2), p: this.mix('#101412', K.b, 0.42), i: K.b }; }
+  s_watch(g, d, t) {
+    const [n, m] = d.grid, T = d.tiles, oh = d.ohlc; if (!T.length) return this.t(g, 'NO TICKERS', 14, 90, 116, '#FFFFFF');
+    if (n * m === 1 && !d.mosaic) return this.hero(g, d, t);
+    const card = d.cards, X = Math.floor(820 * this.pr / 4) * 4, G = card ? 8 : 0, w = (820 - G * (n + 1)) / n, h = m === 1 ? (card ? 264 : 280) : (card ? 132 : 140);
+    T.forEach((q, i) => {
+      const x = Math.round(G + (i % n) * (w + G)), y = Math.floor(i / n) * 140 + G, K = this.look(q), W = Math.round(card ? w : (i % n + 1) * w - x + (G ? 0 : 0.01)), R = x + W, I = K.i, pc = this.pc(q.p), ht = this.mv && performance.now() - (this.hit[q.s] || -999) < 350;
+      this.clip(g, x, y, W, h, () => {
+        this.rc(g, K.f, x, y, W, h); this.chart(g, q, K, x, y, m === 1 || n < 3 ? W - (n < 3 && m > 1 ? 130 : 0) : W, h, X, oh, m === 1 || n < 3 ? 0.3 : 0.36);
+        const val = (s0, px, py, z, r) => { const s = this.en(s0); const o = z === 19 ? { w: 700 } : {}, mw = n === 3 ? 160 : n === 4 ? 175 : 170; if (ht) { g.font = z === 19 ? "700 19px Archivo, sans-serif" : `${z}px Anton, Impact, sans-serif`; const ww = Math.min(mw, g.measureText(s).width); this.rc(g, I, r ? px - ww - 4 : px - 4, py, ww + 8, z + 2); } this.t(g, s, px, py, z, ht ? K.f : I, { ...o, r, m: mw }); };
+        const num = (px, py, z, pz, ls, mx) => { const r = this.t(g, pc, px, py, z, I, { ls, m: mx, bot: 1 }); this.t(g, '%', px + r.w + 3, r.y + (z > 150 ? 8 : 4.5) * r.z / z, pz, I); };
+        if (m === 1) { this.t(g, q.n, x + 16, y + 7, 64, I, { m: W - 200 }); val(q.v, R - 16, y + 12, 38, 1); this.a(g, q.c, R - 38, y + 58, I, { r: 1 }); this.mark(g, R - 24, y + 67, q.e, I); num(x + 16, y + 89 - (card ? 8 : 0), 182, 46, -3, W - 72); }
+        else if (n === 2) { num(x + 16, y + 6, 116, 30, -2, W - 192); this.t(g, q.n, R - 16, y + 9.5, 46, I, { r: 1, m: 124 }); val(q.v, R - 16, y + 62.5, 30, 1); this.a(g, q.c, R - 38, y + 101, I, { r: 1 }); this.mark(g, R - 24, y + 110, q.e, I); }
+        else if (n === 3) { this.t(g, q.n, x + 12, y + 6, 38, I, { m: W - 100 }); val(q.v, R - 12, y + 36, 19, 1); num(x + 10, y + 51.5 - (card ? 6 : 0), 84, 24, -2, W - 46); this.a(g, q.c, R - 34, y + 11, I, { r: 1 }); this.mark(g, R - 20, y + 20.5, q.e, I); }
+        else { this.t(g, q.n, x + 12, y + 8.5, 30, I, { m: W - 88 }); val(q.v, x + 12, y + (card ? 41 : 43), 19); num(x + 10, y + (card ? 64 : 62.5), card ? 64 : 72, 24, -2, W - 42); this.a(g, q.c, R - 34, y + 11, I, { r: 1 }); this.mark(g, R - 20, y + 20.5, q.e, I); }
+      });
+    });
+    this.foot(g, d, t, d.mosaic ? 'GLOBAL PULSE' : 'WATCHLIST');
+  }
+  s_pulse(g, d, t) { this.s_watch(g, d, t); }
+  hero(g, d, t) {
+    const q = d.tiles[0], K = this.look(q), X = Math.max(4, Math.round(596 * this.pr / 4) * 4), [a, b] = this.en(q.v).split('.');
+    this.clip(g, 0, 0, 596, 268, () => { this.rc(g, K.f, 0, 0, 596, 268); this.chart(g, q, K, 0, 0, 596, 268, X, d.ohlc, 0.14); });
+    this.clip(g, 0, 0, 596, 280, () => { g.font = '300px Anton, Impact, sans-serif'; const s = this.pc(q.p), z = Math.min(q.p < 0 ? 240 : 300, Math.floor(300 * 556 / (g.measureText(s).width - 16)), 300); this.t(g, s, 20, -6 + (300 - z) * 0.708, z, K.i, { ls: -4 }); this.t(g, '%', q.p < 0 ? 24 : 28, z > 270 ? 40 : 45, z > 270 ? 78 : 64, K.i); });
+    this.rc(g, '#000', 0, 268, 820, 52); this.a(g, d.clock, 612, 10, '#FFFFFF'); this.a(g, d.date, 670, 10, '#A9B8AF'); this.t(g, q.n, 612, 38, 82, '#F2FFF7', { m: 194 });
+    const w = this.t(g, a, 612, 142, 50, '#F2FFF7').w; const w2 = b ? this.t(g, '.' + b, 612 + w, 142, 50, '#9DB3A6').w : 0; this.a(g, q.c, Math.max(756, 612 + w + w2 + 10), 170, '#A9B8AF');
+    this.a(g, 'WATCHLIST ' + d.pos, 612, 206, '#A9B8AF'); const c = d.mkt[1] === 1 ? K === this.D ? this.D.b : this.U.b : '#FFCF0D', lw = this.a(g, d.mkt[0], 612, 236, c).w; g.fillStyle = c; g.beginPath(); g.arc(612 + lw + 16, 246, 5 + Math.sin(t * 4) * 1.5, 0, 7); g.fill();
+    this.clip(g, 0, 272, 820, 36, () => { g.font = '800 24px Archivo, sans-serif'; g.textAlign = 'left'; g.fillStyle = '#F2FFF7'; const M = d.tape + '   /   ', mw = Math.max(200, g.measureText(M).width); for (let x = -((t * 46) % mw); x < 820; x += mw) g.fillText(M, Math.round(x), 300); });
+  }
+  s_macro(g, d, t) {
+    const V = d.vix, F = d.fng, K = V < 20 ? this.U : V < 30 ? { f: '#FFCF0D', i: '#1A1400' } : this.D, I = K.i, ex = (y) => 486 - y * 94 / 311; this.poly(g, [[0, 0], [ex(0), 0], [ex(311), 311], [0, 311]], K.f);
+    this.a(g, d.clock, 14, 10, I); this.a(g, d.date, 72, 10, I); this.t(g, `VIX ${V < 15 ? 'CALM' : V < 20 ? 'LOW' : V < 30 ? 'HIGH' : 'EXTREME'}`, 14, 33, 38, I); if (d.vixd) this.a(g, `${this.pc(d.vixc, 1)} (${this.pc(d.vixp, 1)}%)`, 434, 46, I, { r: 1, z: 24, w: 800 });
+    const key = V.toFixed(1) + I; if (this.vk !== key || !document.fonts.check('182px Anton') || !this.vf) { this.vk = key; this.vf = document.fonts.check('182px Anton'); this.vo = this.vo || document.createElement('canvas'); this.vo.width = 440; this.vo.height = 180; const c = this.vo.getContext('2d'); c.font = '182px Anton, Impact, sans-serif'; c.fillStyle = I; c.fillText(V.toFixed(1), 14, 164); }
+    const A = d.vj ? (this.mv ? Math.pow(V / 10, 2) * 0.36 : 1.3) : 0, k = Math.floor(t * 6); for (let i = 0; i < 9; i++) { const e = Math.sin(i * 2.7 + k * 1.7) * Math.sin(k * 0.9 + i), s = Math.round(e * A + (i % 4 === k % 4 ? A * 1.5 * Math.sign(e) : 0)); g.drawImage(this.vo, 0, i * 20, 440, 20, s, 74 + i * 20, 440, 20); }
+    const X = (v) => 14 + Math.min(60, v) / 60 * 366, z = V < 20 ? 0 : V < 30 ? 1 : 2; [[0, 20], [20, 30], [30, 60]].forEach(([p, q], i) => { const h = i === z ? 16 : 6; this.rc(g, I, X(p) + (i ? 2 : 0), 284 - h, X(q) - X(p) - (i < 2 ? 4 : 0), h); }); { const c = X(V) + Math.sin(t * 2) * 1.5; this.poly(g, [[c - 10, 251], [c + 10, 251], [c, 265]], I); }
+    this.a(g, '0', 14, 288, I); this.a(g, '20', 122, 288, I); this.a(g, '30', 182, 288, I); this.a(g, '60+', 380, 288, I, { r: 1 });
+    const FC = F >= 55 ? this.U.b : F >= 45 ? '#FFCF0D' : this.D.b, Y = (v) => 468 + v * 3.38, st = [0, 25, 45, 55, 75, 100]; for (let i = 0; i < 5; i++) { const p = st[i], q = st[i + 1], on = F >= p && (F < q || q === 100), h = on ? 16 : 6; this.rc(g, on ? FC : '#4A524D', Y(p) + (i ? 2 : 0), 284 - h, Y(q) - Y(p) - (i < 4 ? 4 : 0), h); } { const c = Y(F) + Math.sin(t * 1.6) * 1.5; this.poly(g, [[c - 9, 252], [c + 9, 252], [c, 265]], '#FFFFFF'); }
+    [['0', 468], ['25', 541], ['45', 609], ['55', 643], ['75', 710]].forEach((q) => this.a(g, q[0], q[1], 288, '#A9B8AF')); this.a(g, '100', 806, 288, '#A9B8AF', { r: 1 });
+    this.a(g, `MACRO ${d.pos}`, 806, 10, '#A9B8AF', { r: 1 }); this.t(g, 'CRYPTO FEAR & GREED', 806, 33, 38, '#FFFFFF', { r: 1 }); this.t(g, F >= 75 ? 'EXTREME GREED' : F >= 55 ? 'GREED' : F >= 45 ? 'NEUTRAL' : F >= 25 ? 'FEAR' : 'EXTREME FEAR', 806, 85.5, 46, FC, { r: 1, m: 170 });
+    if (d.hist7) { this.a(g, `YEST ${d.fngY} (${this.pc(F - d.fngY, 0)})`, 806, 208, '#D7DED9', { r: 1 }); this.a(g, `7D ${d.fng7} (${this.pc(F - d.fng7, 0)})`, 806, 232, '#D7DED9', { r: 1 }); }
+    const lv = 246 - 158 * F / 100; g.font = '182px Anton, Impact, sans-serif'; const w = g.measureText(String(F)).width; g.textAlign = 'left'; g.fillStyle = '#343B37'; g.fillText(String(F), 468, 246); g.save(); g.beginPath(); g.moveTo(458, 254); for (let x = 458; x <= 478 + w; x += 5) g.lineTo(x, lv + Math.sin(x * 0.05 + t * 2.4) * 3.5); g.lineTo(478 + w, 254); g.closePath(); g.clip(); g.fillStyle = FC; g.fillText(String(F), 468, 246); g.restore();
+    const y = 311 * (1 - this.pr); this.poly(g, [[ex(0) - 5, 0], [ex(0) + 5, 0], [ex(311) + 5, 311], [ex(311) - 5, 311]], '#000'); this.poly(g, [[ex(y) - 5, y], [ex(y) + 5, y], [ex(311) + 5, 311], [ex(311) - 5, 311]], '#FFFFFF');
+  }
+  bars(g, x, y, k, c) { for (let i = 0; i < 3; i++) { g.globalAlpha = i < k ? 1 : 0.35; this.rc(g, c, x + i * 7, y + 12 - i * 5, 5, 6 + i * 5); } g.globalAlpha = 1; }
+  chev(g, x0, x1, y, t, v, c, h = 32) { const o = (t * v) % 36, k = h / 2; this.clip(g, x0, y, x1 - x0, h, () => { for (let x = x0 - 36 + o; x < x1; x += 36) this.poly(g, [[x, y], [x + k * 0.75, y], [x + k * 1.6, y + k], [x + k * 0.75, y + h], [x, y + h], [x + k * 0.85, y + k]], c); }); }
+  s_cal(g, d, t) {
+    const E = d.cal, nx = E.findIndex((e) => e.left > 0), e = E[nx], hot = d.hot && e, F = hot ? '#D8200F' : '#FFCF0D', I = hot ? '#FFFFFF' : '#1A1400', N = Math.max(3, Math.min(5, E.length)), H = 279 / N, from = Math.max(0, Math.min(E.length - N, nx < 0 ? E.length : nx - (N > 3 ? 2 : 1)));
+    this.rc(g, F, 0, 0, 360, 279); this.a(g, hot ? 'RELEASE ALERT' : d.calL, 14, 10, I); if (hot) this.a(g, 'US', 346, 10, I, { r: 1 });
+    if (e) { this.t(g, 'IN', 14, 41, 38, I); this.chev(g, 66, 348, 44, t, hot || e.left < 60 ? 90 : 45, I); const L = e.left >= 60 ? `${Math.floor(e.left / 60)}H ${String(e.left % 60).padStart(2, '0')}M` : `${e.left} MIN`; this.t(g, L, 14, 79, 116, I, { ls: -1, m: 334 }); this.t(g, e.n.toUpperCase(), 14, 210, 38, I, { m: 334 }); this.a(g, e.t, 14, 254, I, { w: 800 }); this.bars(g, 74, 253, e.i, I); if (e.f) this.a(g, `F ${this.en(e.f)}   P ${this.en(e.p)}`, 344, 254, I, { r: 1, w: 800 }); }
+    else { this.t(g, 'DONE', 14, 79, 116, I); this.t(g, 'NO MORE RELEASES TODAY', 14, 210, 38, I, { m: 334 }); }
+    E.slice(from, from + N).forEach((r, j) => { const i = from + j, y = j * H, dn = r.left <= 0, c = dn ? '#7F8882' : '#FFFFFF', c2 = dn ? '#7F8882' : '#A9B8AF', o = (H - 42) / 2; if (hot && i === nx) this.rc(g, F, 368, y, 452, H); const cc = hot && i === nx ? '#FFFFFF' : c2; if (j) this.rc(g, i === nx ? F : '#262B28', i === nx ? 368 : 382, Math.round(y) - 1, i === nx ? 452 : 438, i === nx ? 3 : 2); this.t(g, r.t, 382, y + o + 5.5, 30, c); this.bars(g, 463, y + o + 13, r.i, dn ? '#7F8882' : hot && i === nx ? '#FFFFFF' : '#FFCF0D'); this.a(g, r.n.toUpperCase(), 496, y + o, c, { w: 800, m: 312 }); this.a(g, 'F ' + (this.en(r.f || '--')), 496, y + o + 24, cc); this.a(g, 'P ' + (this.en(r.p || '--')), 620, y + o + 24, cc); });
+    this.rc(g, hot ? '#6B0D05' : '#4A3C00', 360, 0, 8, 279); this.rc(g, '#FFFFFF', 360, 0, 8, Math.round(279 * this.pr)); this.foot(g, d, t, 'CALENDAR');
+  }
+  s_malert(g, d, t) {
+    const e = d.cal.find((q) => q.left > 0) || d.cal[0], l = Math.max(0, d.mleft * 60 - (this.mv ? Math.floor(t) % 60 : 0)), I = '#FFFFFF'; this.rc(g, '#D8200F', 0, 0, 820, 311);
+    this.a(g, 'MACRO RELEASE', 20, 14, I, { z: 26, w: 800, ls: 1 }); this.bars(g, 292, 17, e.i, I); this.a(g, d.clock, 800, 14, I, { r: 1, z: 26 });
+    this.rc(g, '#0A0201', 0, 58, 310, 166); [I, '#D8200F', I].forEach((c, i) => this.chev(g, 0, 310, 66 + i * 52, t + i * 0.09, 130, c, 46)); this.t(g, `${String(Math.floor(l / 60)).padStart(2, '0')}:${String(l % 60).padStart(2, '0')}`, 334, 40, 182, I, { ls: -3 });
+    this.t(g, e.n.toUpperCase(), 20, 236, 46, I, { m: 520 }); this.a(g, `${e.t}   F ${this.en(e.f || '--')}   P ${this.en(e.p || '--')}`, 800, 250, I, { r: 1, z: 24, w: 800, m: 250 });
+    this.rc(g, '#7D0F05', 0, 297, 820, 14); this.rc(g, I, 0, 297, Math.round(820 * (1 - (this.mv ? (t % d.ald) / d.ald : 0.2))), 14);
+  }
+  s_movers(g, d, t) {
+    const U = this.U, D = this.D, n = d.top, E = Math.round(820 * d.adv / (d.adv + d.dec)), h = 144 / n, hd = d.breadth; this.rc(g, U.f, 0, 0, E, 279); this.rc(g, D.f, E, 0, 820 - E, 279);
+    const mx = Math.max(...d.mov.map((m) => Math.abs(m.p))), up = d.mov.filter((m) => m.p > 0).slice(0, n), dn = d.mov.filter((m) => m.p < 0).slice(0, n), z = n > 3 ? 30 : 38;
+    if (hd) { const w = this.t(g, d.adv, 12, 9, 116, U.i, { ls: -2 }).w; this.t(g, 'ADVANCING', 24 + w, 53, 38, U.i); this.a(g, `OF ${d.adv + d.dec} STOCKS`, 24 + w, 100, U.i); const v = this.t(g, d.dec, 808, 9, 116, D.i, { ls: -2, r: 1 }).w; this.t(g, 'DECLINING', 796 - v, 60.5, 30, D.i, { r: 1 }); this.a(g, 'OF ' + (d.adv + d.dec), 796 - v, 100, D.i, { r: 1 }); }
+    else { this.t(g, 'TOP GAINERS', 14, 22, 84, U.i); this.t(g, 'LOSERS', 806, 40, 64, D.i, { r: 1 }); }
+    up.forEach((m, i) => { const y = 134 + i * h, L = (E - 8) * m.p / mx, o = (h - 4 - z) / 2 + 2; this.rc(g, U.p, E - L, y + 2, L, h - 4); this.t(g, i + 1, 14, y + o + (z - 30) / 2, 30, U.i); this.t(g, m.s, 42, y + o, z, U.i); this.a(g, '$' + m.x, 164, y + (h - 19) / 2, U.i); this.t(g, this.pc(m.p) + '%', E - 18, y + o, z, U.i, { r: 1 }); });
+    dn.forEach((m, i) => { const y = 134 + i * h, L = (812 - E) * -m.p / mx, o = (h - 4 - z) / 2 + 2; this.rc(g, D.p, E, y + 2, L, h - 4); this.t(g, i + 1, 806, y + o + (z - 30) / 2, 30, D.i, { r: 1 }); if (n > 3) this.t(g, m.s, 782, y + 5, 24, D.i, { r: 1 }); else { this.t(g, m.s, 782, y + 3, 24, D.i, { r: 1 }); this.a(g, '$' + m.x, 782, y + 27, D.i, { r: 1 }); } this.t(g, this.pc(m.p) + '%', E + 18, y + o, z, D.i); });
+    const p = Math.round(279 * this.pr); this.rc(g, '#000', E - 4, 0, 8, 279); this.rc(g, '#FFFFFF', E - 4, 279 - p, 8, p); this.foot(g, d, t, 'MOVERS');
+  }
+  heatC(v, sc) { const U = this.U, D = this.D, a = Math.abs(v) / sc * 3, N = '#2B302D', w = '#FFFFFF', uk = U.i; if (a < 0.3) return [N, w]; const q = v > 0 ? [[3, U.p, uk], [1.7, U.f, uk], [0.8, U.d1, null], [0, U.d2, w]] : [[3.3, D.hi, null], [1.6, D.f, D.i], [0.8, D.d1, null], [0, D.d2, w]]; const r = q.find((x) => a >= x[0]); return [r[1], r[2] || (this.cr('#FFFFFF', r[1]) >= this.cr('#04140B', r[1]) ? w : '#04140B')]; }
+  s_heat(g, d, t) {
+    const B = []; if (d.hgroup) { let x0 = 0; d.secs.forEach((G) => { const W = Math.round(G.w * 820 / 8), cw = W / G.w, rows = Math.ceil(G.c.length / G.w), h = (279 - 28) / rows; this.a(g, G.n.toUpperCase(), x0 + 8, 5, '#D7DED9', { m: W - 14 }); G.c.forEach((c, i) => B.push([x0 + (i % G.w) * cw + (x0 ? 3 : 0), 28 + Math.floor(i / G.w) * h, cw - (i % G.w === 0 && x0 ? 3 : 0), h, c])); x0 += W; }); }
+    else { const S = d.heat.slice().sort((a, b) => b.v - a.v), w = 102.5; let i = 0; [[2, 2, 1, 1, 1, 1], [1, 1, 1, 1, 1, 1, 1, 1], [1, 1, 1, 1, 1, 1, 1, 1], [1, 1, 1, 1, 2, 2]].forEach((R, r) => { let x = 0; R.forEach((k) => { if (S[i]) B.push([x, r * 69.75, k * w, 69.75, S[i], k > 1]); x += k * w; i++; }); }); }
+    const at = Math.min(B.length - 1, Math.floor(this.pr * B.length)); B.forEach(([x, y, w, h, c, big], i) => { const [f, k] = this.heatC(c.v, d.hscale), X = Math.round(x), Y = Math.round(y), W = Math.round(x + w) - X, H = Math.round(y + h) - Y, s = this.pc(c.v) + '%'; this.rc(g, f, X, Y, W, H); const lb = d.hlabels || big;
+      if (big) { this.t(g, c.s, X + 10, Y + 13.5, 46, k, { m: 105 }); this.t(g, s, X + W - 10, Y + 34, 24, k, { r: 1 }); } else { this.t(g, c.s, X + 8, Y + (lb ? (H - 56) / 2 : (H - 30) / 2), 30, k, { m: W - 14 }); if (lb) this.a(g, s, X + 8, Y + (H - 56) / 2 + 36, k, { w: 800, m: W - 14 }); }
+      if (i === at) { g.fillStyle = k; g.fillRect(X, Y, W, 5); g.fillRect(X, Y + H - 5, W, 5); g.fillRect(X, Y, 5, H); g.fillRect(X + W - 5, Y, 5, H); } });
+    this.rc(g, '#000', 0, 279, 820, 41); this.foot(g, d, t, 'HEATMAP');
+  }
+  s_candles(g, d, t) {
+    const K = d.cp < 0 ? this.D : this.U, I = K.i, a = d.ser, n = a.length - 1, pr = parseFloat(this.en(d.cv).replace(/,/g, '')) || 100, dg = (this.en(d.cv).split('.')[1] || '').length, lo0 = Math.min(...a), hi0 = Math.max(...a), sc = pr * 0.034 / ((hi0 - lo0) || 1), P = (v) => pr + (v - a[n]) * sc, fm = (v) => this.mon(v, dg);
+    const C = []; for (let i = 0; i < n; i++) { const e = (0.1 + ((i * 37) % 7) / 12) * (hi0 - lo0) * 0.09; C.push([a[i], Math.max(a[i], a[i + 1]) + e, Math.min(a[i], a[i + 1]) - e, a[i + 1], 14 + ((i * i * 31 + i * 17) % 47)]); }
+    const hi = Math.max(...C.map((c) => c[1])), lo = Math.min(...C.map((c) => c[2])), Y = (v) => 212 - (v - lo) / (hi - lo) * 150, st = 7.4 * 64 / n, X = (i) => Math.round(266 + i * st), HI = C.findIndex((c) => c[1] === hi), LO = C.findIndex((c) => c[2] === lo), bw = Math.max(4, Math.round(st) - 2);
+    this.rc(g, K.f, 0, 0, 250, 279); this.t(g, d.cs, 14, 4, 64, I, { m: 140 }); this.a(g, '/ ' + d.cc, 236, 18, I, { r: 1, w: 800 }); this.a(g, d.civ.toUpperCase(), 236, 44, I, { r: 1 }); this.t(g, this.en(d.cv), 14, 69, 64, I, { m: 222 }); this.t(g, this.pc(d.cp) + '%', 14, 135, 38, I); this.a(g, (d.cp < 0 ? '−' : '+') + fm(Math.abs(pr - pr / (1 + d.cp / 100))), 236, 151, I, { r: 1, w: 800 });
+    const op = C[0][0]; [['OPEN', P(op)], ['HIGH', P(hi)], ['LOW', P(lo)], ['CLOSE', pr]].forEach((q, i) => { this.a(g, q[0], 14, 194 + i * 21, I); this.a(g, fm(q[1]), 236, 194 + i * 21, I, { r: 1, w: 800 }); }); this.rc(g, I, 14, 180, 222, 4); this.rc(g, I, Math.round(14 + 222 * (a[n] - lo) / (hi - lo)) - 4, 174, 8, 16);
+    C.forEach((c, i) => { const u = c[3] >= c[0], M = u ? this.U : this.D, x = X(i); if (d.vol) this.rc(g, this.mix('#000000', M.b, 0.34), x, 254 - Math.round(c[4] / 60 * 32), bw, Math.round(c[4] / 60 * 32)); const A = Math.round(Y(Math.max(c[0], c[3]))), B = Math.round(Y(Math.min(c[0], c[3]))); g.fillStyle = M.b; g.fillRect(x + (bw >> 1) - 1, Math.round(Y(c[1])), 2, Math.round(Y(c[2]) - Y(c[1]))); g.fillRect(x, A, bw, Math.max(3, B - A)); });
+    const E = (k, c) => { let e = C[0][0]; g.strokeStyle = c; g.lineWidth = 3; g.lineJoin = 'round'; g.beginPath(); C.forEach((q, i) => { e += (q[3] - e) * k; g.lineTo(X(i) + bw / 2, Y(e)); }); g.stroke(); }; let lx = 266; const lg = (s, c, w) => { lx += this.a(g, s, lx, 10, c, { w }).w + 14; }; if (d.ema20) E(0.095, '#D7DED9'); if (d.ema9) { E(0.2, this.A); lg('EMA9', this.A, 800); } if (d.ema20) lg('EMA20', '#D7DED9', 800); if (d.vol) lg('VOL', '#A9B8AF', 700); if (d.rsi) this.t(g, 'RSI 64', 736, 6, 24, '#FFFFFF', { r: 1 });
+    [62, 134, 206].forEach((y) => { if (Math.abs(y - Y(a[n])) > 26) this.a(g, fm(P(lo + (212 - y) / 150 * (hi - lo))), 812, y - 9, '#A9B8AF', { r: 1, m: 72 }); }); d.cax.forEach((s, i) => this.a(g, s, 302 + i * 178, 259, '#A9B8AF'));
+    const y = Math.round(Y(a[n])); g.fillStyle = '#FFFFFF'; for (let x = 252 + Math.floor(t * 12) % 12; x < 738; x += 12) g.fillRect(x, y - 1, 6, 2); this.rc(g, K.f, 738, y - 15, 82, 30); this.t(g, this.en(d.cv), 814, y - 13, 24, I, { r: 1, m: 72 });
+    const tag = (i, v, s, u) => { g.font = '700 19px Archivo, sans-serif'; const w = g.measureText(s).width + 12, x = Math.max(256, Math.min(732 - w, X(i) + 3 - w / 2)), q = Y(v) + (u ? -24 : 6); this.rc(g, '#FFFFFF', x, q, w, 20); this.a(g, s, x + 6, q + 1, '#000'); }; tag(HI, hi, 'H ' + fm(P(hi)), 1); tag(LO, lo, 'L ' + fm(P(lo)), 0);
+    this.foot(g, { ...d, pos: '' }, t, ''); for (let i = 0; i < d.cn; i++) { const x = 340 + i * 26; this.rc(g, i < d.ci ? '#A9B8AF' : '#3A413D', x, 288, 22, 14); if (i === d.ci) this.rc(g, '#FFFFFF', x, 288, Math.round(22 * ((this.pr * d.cn) % 1)), 14); } this.a(g, 'CANDLES ' + d.pos, 340 + d.cn * 26 + 10, 286, '#A9B8AF');
+  }
+  s_earn(g, d, t) {
+    const L = d.earn, F = this.A, I = this.cr('#04140B', F) >= 4.5 ? '#04140B' : '#FFFFFF', e = L[0], day = (n) => n === 0 ? 'TODAY' : n === 1 ? 'TOMORROW' : `${n} DAYS`; this.rc(g, F, 0, 0, 360, 279);
+    if (!e) { this.a(g, 'EARNINGS CALENDAR', 14, 10, I); this.t(g, 'NONE', 14, 79, 116, I); this.t(g, `IN THE NEXT ${d.eh} DAYS`, 14, 210, 38, I, { m: 334 }); this.a(g, 'NO REPORTS ON YOUR LIST', 382, 130, '#A9B8AF', { z: 24 }); }
+    else {
+      this.a(g, 'NEXT REPORT', 14, 10, I); this.a(g, e.b, 346, 10, I, { r: 1, w: 800 }); this.t(g, e.s, 14, 30, 84, I, { m: 334 }); this.t(g, day(e.d), 14, 112, 104, I, { m: 334, bot: 1 }); this.t(g, `EPS ${this.en(e.e)}`, 14, 232, 38, I); this.t(g, `REV ${this.en(e.r).replace(' ', '')}`, 346, 232, 38, I, { r: 1, m: 180 });
+      const R = L.slice(1, 6), N = Math.max(4, R.length), H = 279 / N; R.forEach((q, i) => { const y = i * H, o = (H - 42) / 2; if (i) this.rc(g, '#262B28', 382, Math.round(y) - 1, 438, 2); this.t(g, q.s, 382, y + (H - 46) / 2, 46, '#FFFFFF', { m: 120 }); this.a(g, day(q.d), 516, y + o, q.d < 2 ? this.A : '#FFFFFF', { w: 800 }); this.a(g, q.b, 516, y + o + 24, '#A9B8AF'); this.a(g, 'EPS ' + this.en(q.e), 806, y + o, '#FFFFFF', { r: 1 }); this.a(g, 'REV ' + this.en(q.r).replace(' ', ''), 806, y + o + 24, '#A9B8AF', { r: 1 }); });
+      if (!R.length) this.a(g, `NOTHING ELSE IN ${d.eh} DAYS`, 382, 130, '#A9B8AF', { z: 24 });
+    }
+    this.rc(g, this.mix(F, '#000000', 0.7), 360, 0, 8, 279); this.rc(g, '#FFFFFF', 360, 0, 8, Math.round(279 * this.pr)); this.foot(g, d, t, 'EARNINGS');
+  }
+  s_port(g, d, t) {
+    const q = d.port, K = q.pl < 0 ? this.D : this.U, I = K.i, sg = (v) => (v < 0 ? '−$' : '+$') + this.mon(Math.abs(v), Math.abs(v) < 1000 ? 2 : 0); if (!q.rows.length) { this.t(g, 'NO POSITIONS', 14, 60, 116, '#FFFFFF'); return this.foot(g, d, t, 'PORTFOLIO'); }
+    this.rc(g, K.f, 0, 0, 410, 279); this.a(g, 'UNREALIZED P&L', 14, 10, I); const r = this.t(g, this.pc(q.plp, 1), 14, 26, 156, I, { ls: -3, m: 330, bot: 1 }); this.t(g, '%', 18 + r.w, r.y + 7, 46, I); this.t(g, sg(q.pl), 14, 184, 56, I, { m: 230 });
+    this.rc(g, I, 14, 250, 382, 3); this.a(g, 'TODAY', 14, 256, I); this.a(g, `${sg(q.day)}   ${this.pc(q.dayp)}%`, 396, 256, I, { r: 1, w: 800 });
+    this.a(g, 'TOTAL VALUE', 430, 10, '#A9B8AF'); this.t(g, '$' + this.mon(q.val), 430, 28, 64, '#FFFFFF', { m: 376 });
+    const n = q.rows.length, two = n > 4, N = two ? Math.ceil(n / 2) : Math.max(3, n), H = 175 / N; q.rows.forEach((p, i) => { const x = two && i >= N ? 624 : 430, y = 104 + (i % N) * H, w = two ? 182 : 376, k = p.plp < 0 ? this.D : this.U, z = two ? 24 : 30, bw = two ? 86 : 108, h = Math.min(H - 5, z + 12), c = y + H / 2; this.t(g, p.s, x, c - z / 2, z, '#FFFFFF', { m: two ? 90 : 120 }); if (!two) this.a(g, '$' + this.mon(p.val), x + w - bw - 14, c - 9.5, '#A9B8AF', { r: 1 }); this.rc(g, k.f, x + w - bw, c - h / 2, bw, h); this.t(g, this.pc(p.plp, 1) + '%', x + w - 8, c - z * 0.4, z * 0.8, k.i, { r: 1, m: bw - 14 }); });
+    this.rc(g, '#000', 410, 0, 8, 279); this.rc(g, '#FFFFFF', 410, 279 - Math.round(279 * this.pr), 8, Math.round(279 * this.pr)); this.foot(g, d, t, 'PORTFOLIO');
+  }
+  s_news(g, d, t) {
+    const N = d.news.length, H = 279 / N, at = Math.min(N - 1, Math.floor(this.pr * N)); d.news.forEach((e, i) => { const y = Math.round(i * H), h = Math.round((i + 1) * H) - y, on = i === at, c = on ? '#0A0A0A' : '#FFFFFF'; if (on) this.rc(g, '#F2FFF7', 0, y, 820, h); else if (i) this.rc(g, '#262B28', 0, y - 1, 820, 2); this.t(g, e.ago, 14, y + h / 2 - 23, 46, c, { m: 96 }); let z = N > 3 ? 26 : 34, L; do { L = this.wrap(g, e.t.toUpperCase(), z, 680, 2); z -= 2; } while (!L && z > 16); z += 2; const lh = z * 1.16; (L || []).forEach((s, j) => this.t(g, s, 126, y + h / 2 - L.length * lh / 2 + j * lh + (lh - z) / 2 - 1, z, c)); });
+    this.foot(g, d, t, 'NEWS ' + (d.ncat || '').toUpperCase());
+  }
+  s_clock(g, d, t) {
+    const [a, b] = d.clock.split(':'), z = d.pins.length ? 262 : 320, y = d.pins.length ? -4 : -8; this.t(g, a, 366, y, z, '#FFFFFF', { r: 1 }); this.t(g, b, 454, y, z, '#FFFFFF');
+    g.globalAlpha = this.mv ? 0.22 + 0.78 * (0.5 + 0.5 * Math.cos(t * Math.PI)) : 1; const c = y + z * 0.5; this.rc(g, '#FFFFFF', 394, c - 34, 32, 32); this.rc(g, '#FFFFFF', 394, c + 46, 32, 32); g.globalAlpha = 1;
+    const n = d.pins.length; d.pins.forEach((p, i) => { const x = n === 1 ? 410 : i ? 640 : 180, v = this.en(p.v), s = this.pc(p.p) + '%'; g.font = '30px Anton, Impact, sans-serif'; const A = g.measureText(p.s).width, B = g.measureText(v).width, C = g.measureText(s).width, W = A + B + C + 28; let q = x - W / 2; this.t(g, p.s, q, 266, 30, '#A9B8AF'); this.t(g, v, q + A + 14, 266, 30, '#FFFFFF'); this.t(g, s, q + A + B + 28, 266, 30, (p.p < 0 ? this.D : this.U).b); });
+  }
+  s_msg(g, d, t) {
+    this.rc(g, '#2438E8', 0, 0, 820, 275); this.a(g, 'MESSAGE', 14, 8, '#FFFFFF', { z: 24, w: 800 }); const w = this.a(g, d.clock, 806, 8, '#FFFFFF', { z: 24, w: 800, r: 1 }).w; this.a(g, d.date, 792 - w, 8, '#AEB8FF', { z: 24, w: 800, r: 1 });
+    let z = 156, L; do { L = this.wrap(g, d.msg.toUpperCase(), z, 792); if (L && L.length * z * 1.1 <= 226 && L.every((s) => g.measureText(s).width <= 792)) break; z -= 4; } while (z > 30); const lh = z * 1.1, y0 = 154 - L.length * lh / 2; L.forEach((s, i) => this.t(g, s, 14, y0 + i * lh + (lh - z) / 2, z, '#FFFFFF', { ls: -1, m: 792 }));
+    if (!d.msgT) { this.rc(g, '#FFFFFF', 0, 275, 820, 36); this.clip(g, 0, 275, 820, 36, () => { g.font = '24px Anton, Impact, sans-serif'; const q = g.measureText('PINNED   /   ').width; for (let x = -((t * 24) % q); x < 820; x += q) this.t(g, 'PINNED   /   ', x, 281, 24, '#0A1050'); }); return; }
+    const X = Math.round(820 * d.msgP), s = d.msgT + ' LEFT'; this.t(g, s, 14, 281, 24, '#FFFFFF'); this.clip(g, 0, 275, X, 36, () => { this.rc(g, '#FFFFFF', 0, 275, 820, 36); this.t(g, s, 14, 281, 24, '#0A1050'); });
+  }
+  s_pomo(g, d) {
+    const X = Math.round(820 * (1 - d.pomoP / 100)), F = (c) => { this.t(g, d.pomo.padStart(5, '0'), 410, 21, 300, c, { c: 1 }); this.a(g, 'POMODORO / FOCUS', 14, 8, c, { z: 24, w: 800 }); this.a(g, `${d.pomoM} MIN SESSION   ${d.clock}`, 806, 8, c, { z: 24, w: 800, r: 1 }); }; this.clip(g, X, 0, 820, 311, () => F('#F2FFF7')); this.clip(g, 0, 0, X, 311, () => { this.rc(g, '#F2FFF7', 0, 0, 820, 311); F('#0A0A0A'); });
+  }
+  s_alert(g, d, t) {
+    const [s, v, p] = d.al, K = p < 0 ? this.D : this.U, I = K.i, bg = '#0A0201', dk = this.mix(K.f, '#000000', 0.5); this.rc(g, K.f, 0, 0, 820, 311);
+    this.clip(g, 0, 50, 310, 240, () => { this.rc(g, bg, 0, 50, 310, 240); const H = 112, m = this.mv ? t * 70 : 118, o = m % H; for (let i = -2; i < 5; i++) { const y = p < 0 ? 50 + i * H + o + 100 : 50 + i * H - o + 212, k = Math.floor(m / H) - (p < 0 ? i : -i); g.font = '116px Anton, Impact, sans-serif'; const w = g.measureText(s).width, z = w > 196 ? 116 * 196 / w : 116; this.t(g, s, 18, y - z * 0.9236, z, ((k % 3) + 3) % 3 === 0 ? '#FFFFFF' : K.f); } });
+    const q = Math.floor(t * 1.6) % 3; for (let i = 0; i < 3; i++) { const j = p < 0 ? i : 2 - i, y = 78 + j * 66, c = i === q ? '#FFFFFF' : dk; this.poly(g, p < 0 ? [[226, y], [292, y], [259, y + 44]] : [[226, y + 44], [292, y + 44], [259, y]], c); }
+    this.t(g, this.pc(p, 1) + '%', 328, 32, 182, I, { ls: -3, m: 476 }); this.a(g, d.alK || 'BIG MOVER', 20, 14, I, { z: 26, w: 800, ls: 1 }); this.a(g, `${s}  ${this.en(v)} USD`, 334, 248, I, { z: 34, w: 800, m: 370 }); this.a(g, d.clock, 800, 253, I, { z: 26, r: 1 });
+    this.rc(g, dk, 0, 297, 820, 14); this.rc(g, I, 0, 297, Math.round(820 * (1 - (this.mv ? (t % d.ald) / d.ald : 0.25))), 14);
+  }
+  s_boot(g) { this.t(g, 'FINBOARD', 410, 36, 182, '#FFFFFF', { c: 1 }); this.rc(g, '#262B28', 0, 297, 820, 14); this.rc(g, this.U.f, 0, 297, 490, 14); }
+}
+</script>
+</body>
+</html>

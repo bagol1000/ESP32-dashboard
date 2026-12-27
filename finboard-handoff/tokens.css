@@ -1,0 +1,96 @@
+/* Finboard "Poświata": tokeny. Nazwy zgodne z glass.css i prototypem. */
+@property --tint { syntax: '<color>'; inherits: true; initial-value: oklch(0.8 0.118 172); }
+
+/* WAŻNE: data-app-theme i data-screen ustaw na TYM SAMYM elemencie (.fb),
+   inaczej --bg i szkło policzą się ze starego --tint. */
+
+/* Kolor dominujący: JEDEN na ekran, zależy od tego, co świeci na LCD */
+[data-screen="watch"] { --tint: oklch(0.8 0.118 172); } /* Watchlist */
+[data-screen="macro"] { --tint: oklch(0.77 0.118 275); } /* Macro */
+[data-screen="cal"] { --tint: oklch(0.78 0.118 305); } /* Kalendarz ekonomiczny */
+[data-screen="movers"] { --tint: oklch(0.81 0.118 55); } /* NASDAQ Movers */
+[data-screen="candles"] { --tint: oklch(0.79 0.118 235); } /* Wykres świecowy */
+[data-screen="heat"] { --tint: oklch(0.8 0.112 195); } /* Heatmapa */
+[data-screen="pulse"] { --tint: oklch(0.77 0.118 255); } /* Global Pulse */
+[data-screen="earn"] { --tint: oklch(0.79 0.118 335); } /* Earnings Calendar */
+[data-screen="port"] { --tint: oklch(0.81 0.118 152); } /* Portfel P&L */
+[data-screen="malert"] { --tint: oklch(0.76 0.118 30); } /* alert przed danymi makro */
+[data-screen="news"] { --tint: oklch(0.83 0.118 80); } /* Market News */
+[data-screen="pomo"] { --tint: oklch(0.78 0.118 305); } /* Pomodoro */
+[data-screen="clock"] { --tint: oklch(0.72 0.118 275); } /* zegar nocny */
+[data-screen="off"] { --tint: oklch(0.56 0.015 280); } /* Standby */
+
+/* Wartości zależne od jasności LCD (0-100), ustawiaj z kodu na .fb i .twd:
+   --a1: siła światła z góry, jasność/100 * 54% (dark) albo * 58% (light)
+   --gs: zasięg poświaty wokół urządzenia, jasność/100 * 60px
+   --gp: moc poświaty, jasność/100 * 50% (dark) albo * 60% (light) */
+.fb { --a1: 30%; --gs: 33px; --gp: 28%; }
+
+/* Dla kolorów z palety użytkownika (Studio, komunikat, alert) złagodź nasycenie:
+   --tint: oklch(from <kolor> 0.8 min(c, 0.118) h); */
+
+:root, [data-app-theme="dark"] {
+  --bg: color-mix(in oklab, var(--tint) 5%, #0B0B0F); /* tło aplikacji, lekko podbarwione światłem ekranu */
+  --fg: #F6F5FA; /* tekst główny */
+  --mu: #B1AEBF; /* tekst drugorzędny */
+  --gl: rgba(255,255,255,.07); /* wypełnienie karty (bez blur) */
+  --gl2: rgba(255,255,255,.1); /* wypełnienie kontrolek w karcie */
+  --ln: rgba(255,255,255,.09); /* krawędź karty */
+  --hi: rgba(255,255,255,.24); /* górny refleks krawędzi szkła */
+  --bar: color-mix(in oklab, var(--tint) 9%, rgba(32,32,38,.6)); /* szkło: przypięty podgląd, toast, pasek restartu */
+  --sh: color-mix(in oklab, var(--tint) 10%, rgba(24,24,30,.56)); /* szkło arkusza */
+  --nv: color-mix(in oklab, var(--tint) 10%, rgba(30,30,36,.44)); /* szkło dolnej nawigacji */
+  --rs: rgba(30,30,36,.34); /* szkło paska rotacji */
+  --ed: rgba(255,255,255,.17); /* krawędź szkła pływającego */
+  --ms: #CFCCD9; /* tekst drugorzędny na arkuszu (mocniejszy niż mu) */
+  --on: #F6F5FA; /* wypełnienie wybranego elementu i przycisku głównego */
+  --onf: #0B0A11; /* tekst na --on */
+  --off: rgba(255,255,255,.22); /* wyłączony przełącznik */
+  --dp: rgba(0,0,0,.32); /* cień */
+  --le: rgba(255,255,255,.2); /* góra soczewki aktywnej zakładki */
+  --am: #FFC35C; /* ostrzeżenie: czeka na restart */
+  --amb: rgba(255,195,92,.16); /* tło ostrzeżenia */
+  --rd: #FF9A8C; /* błąd, akcja niszcząca */
+  --rdb: rgba(255,90,70,.17); /* tło błędu */
+  --rdf: #C93A2C; /* pełny czerwony przycisk */
+  --sc: rgba(6,5,10,.3); /* przyciemnienie pod arkuszem */
+  --a2: 30%; /* siła światła bocznego */
+  --a3: 22%; /* siła światła dolnego */
+  --up: #4FE6BC; /* wzrost, tylko tekst */
+  --down: #FF9A80; /* spadek, tylko tekst */
+  --cs: dark;
+  color-scheme: dark;
+}
+
+[data-app-theme="light"] {
+  --bg: color-mix(in oklab, var(--tint) 9%, #EEF1F5); /* tło aplikacji, lekko podbarwione światłem ekranu */
+  --fg: #10131A; /* tekst główny */
+  --mu: #4E5564; /* tekst drugorzędny */
+  --gl: rgba(255,255,255,.56); /* wypełnienie karty (bez blur) */
+  --gl2: rgba(22,28,44,.075); /* wypełnienie kontrolek w karcie */
+  --ln: rgba(255,255,255,.75); /* krawędź karty */
+  --hi: #FFFFFF; /* górny refleks krawędzi szkła */
+  --bar: rgba(250,252,255,.6); /* szkło: przypięty podgląd, toast, pasek restartu */
+  --sh: linear-gradient(rgba(246,249,252,.62), rgba(246,249,252,.7)); /* szkło arkusza */
+  --nv: rgba(250,252,255,.5); /* szkło dolnej nawigacji */
+  --rs: rgba(255,255,255,.64); /* szkło paska rotacji */
+  --ed: rgba(255,255,255,.7); /* krawędź szkła pływającego */
+  --ms: #363D4A; /* tekst drugorzędny na arkuszu (mocniejszy niż mu) */
+  --on: #12151D; /* wypełnienie wybranego elementu i przycisku głównego */
+  --onf: #FFFFFF; /* tekst na --on */
+  --off: rgba(22,28,44,.22); /* wyłączony przełącznik */
+  --dp: rgba(40,52,84,.12); /* cień */
+  --le: rgba(255,255,255,.95); /* góra soczewki aktywnej zakładki */
+  --am: #8A5200; /* ostrzeżenie: czeka na restart */
+  --amb: rgba(255,176,46,.24); /* tło ostrzeżenia */
+  --rd: #B8241A; /* błąd, akcja niszcząca */
+  --rdb: rgba(214,48,32,.12); /* tło błędu */
+  --rdf: #C4281C; /* pełny czerwony przycisk */
+  --sc: rgba(30,38,60,.14); /* przyciemnienie pod arkuszem */
+  --a2: 26%; /* siła światła bocznego */
+  --a3: 20%; /* siła światła dolnego */
+  --up: #005F4C; /* wzrost, tylko tekst */
+  --down: #A02A14; /* spadek, tylko tekst */
+  --cs: light;
+  color-scheme: light;
+}

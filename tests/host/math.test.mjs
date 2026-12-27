@@ -375,4 +375,26 @@ test('mini candles layout: odd body, >=2px gap, no overlap across all watchlist 
   }
 });
 
+// ---- screen_chart.cpp: daily_abs_diff() ----
+function dailyAbsDiff(price, pct) {
+  if (!Number.isFinite(price) || !Number.isFinite(pct) || price <= 0) return 0;
+  const denom = 100 + pct;
+  if (denom <= 1e-3) return 0;
+  return price * pct / denom;
+}
+
+test('dailyAbsDiff recovers exact daily absolute change from price and change_pct', () => {
+  assert.ok(Math.abs(dailyAbsDiff(110, 10) - 10) < 1e-9);
+  assert.ok(Math.abs(dailyAbsDiff(90, -10) - (-10)) < 1e-9);
+  assert.equal(dailyAbsDiff(150, 0), 0);
+  assert.equal(dailyAbsDiff(0, 5), 0);
+  assert.equal(dailyAbsDiff(100, -100), 0);
+  assert.equal(dailyAbsDiff(NaN, 5), 0);
+  // Round-trip from arbitrary previous close
+  for (const [pc, cur] of [[27667.27, 28118.25], [96420.5, 91234.1], [0.4521, 0.4899]]) {
+    const pct = (cur - pc) / pc * 100;
+    assert.ok(Math.abs(dailyAbsDiff(cur, pct) - (cur - pc)) < 1e-6);
+  }
+});
+
 console.log(`${passed} tests passed`);

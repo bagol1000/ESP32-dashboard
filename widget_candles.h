@@ -14,3 +14,7 @@ void candles_set_data(lv_obj_t* obj, const CandleSeries* s);
 
 // Updates chart indicator/overlay flags (CHART_FLAG_* bitmask) and redraws if changed.
 void candles_set_flags(lv_obj_t* obj, uint8_t flags);
+
+// Sets the trend direction for the last-price line and axis tag:
+// > 0 = up (COL_UP), < 0 = down (COL_DOWN), 0 = auto (last close vs first candle open).
+void candles_set_trend(lv_obj_t* obj, int dir);

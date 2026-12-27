@@ -27,6 +27,7 @@ FetchResult fetch_crypto(const char* api_sym, const char* disp_sym, AssetData& o
     int code = http.GET();
     if (code != 200) {
         http.end();
+        cli.stop();
         return (code == -1) ? FETCH_TIMEOUT : FETCH_API_ERR;
     }
 
@@ -76,6 +77,7 @@ FetchResult fetch_stock(const char* symbol, AssetData& out) {
     int code = http.GET();
     if (code != 200) {
         http.end();
+        cli.stop();
         return (code == -1) ? FETCH_TIMEOUT : FETCH_API_ERR;
     }
 
@@ -129,6 +131,7 @@ FetchResult fetch_yahoo_quote(const char* symbol, AssetData& out) {
     if (code != 200) {
         if (DBG) Serial.printf("[DataMgr] Yahoo quote %s HTTP %d\n", symbol, code);
         http.end();
+        cli.stop();
         return (code == -1) ? FETCH_TIMEOUT : FETCH_API_ERR;
     }
 

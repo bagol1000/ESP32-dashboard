@@ -29,6 +29,13 @@ static lv_obj_t* s_updated          = NULL;
 static lv_obj_t* s_cycle[WL_MAX]    = {NULL};
 static lv_obj_t* s_candles          = NULL;
 
+static int       s_shown_idx        = -1;
+static bool      s_has_series       = false;
+static float     s_series_open      = 0.0f;
+static float     s_series_close     = 0.0f;
+static float     s_series_hi        = 0.0f;
+static float     s_series_lo        = 0.0f;
+
 lv_obj_t* screen_chart_create() {
     lv_obj_t* scr;
     lv_obj_t* cont = ui_screen_create(&scr);
@@ -155,9 +162,77 @@ static float compute_rsi14(const Candle* k, int count) {
     return 100.0f - (100.0f / (1.0f + avg_gain / avg_loss));
 }
 
-void screen_chart_show(int idx, const CandleSeries& s) {
+// Absolute daily/24h delta derived from current price and percentage change.
+// Mirrored in tests/host/math.test.mjs
+static float daily_abs_diff(float price, float pct) {
+    if (!isfinite(price) || !isfinite(pct) || price <= 0.0f) return 0.0f;
+    float denom = 100.0f + pct;
+    if (denom <= 1e-3f) return 0.0f;
+    return price * pct / denom;
+}
+
+// Updates headline price, % change pill, absolute delta, range bar color and chart trend.
+// Prefers the live daily/24h Watchlist quote so Candles stays consistent with Watchlist;
+// falls back to the loaded candle window when no quote has arrived yet.
+static void apply_quote_ui(const AssetData* quote) {
+    float disp_price = s_series_close;
+    float pct = 0.0f;
+    float diff = 0.0f;
+    int   dir = 0;
+
+    if (quote && quote->valid && quote->price > 0.0f && isfinite(quote->price)) {
+        disp_price = quote->price;
+        pct  = isfinite(quote->change_pct) ? quote->change_pct : 0.0f;
+        diff = daily_abs_diff(disp_price, pct);
+        dir  = (pct > 0.0f) ? 1 : (pct < 0.0f) ? -1 : 0;
+    } else {
+        diff = s_series_close - s_series_open;
+        pct  = (s_series_open > 0.0f) ? (diff / s_series_open * 100.0f) : 0.0f;
+        dir  = (diff > 0.0f) ? 1 : (diff < 0.0f) ? -1 : 0;
+    }
+
+    ui_price_set(s_price, disp_price);
+
+    char buf[40];
+    ui_fmt_change(buf, sizeof(buf), pct);
+    uint32_t chg_fg = (pct > 0.0f) ? COL_UP : (pct < 0.0f) ? COL_DOWN : COL_LABEL;
+    ui_pill_set(s_change, buf, chg_fg, ui_change_bg_color(pct));
+
+    char lvl[20];
+    fmt_level(lvl, sizeof(lvl), fabsf(diff));
+    snprintf(buf, sizeof(buf), "%s%s", diff >= 0.0f ? "+" : "-", lvl);
+    ui_label_set_text_safe(s_abs, buf);
+    lv_obj_update_layout(s_change.box);
+    lv_obj_align_to(s_abs, s_change.box, LV_ALIGN_OUT_RIGHT_MID, 8, 0);
+
+    // Visual range bar: fill up to candle close position + 4x12 white indicator marker
+    float span = s_series_hi - s_series_lo;
+    float ratio = (span > 1e-9f) ? (s_series_close - s_series_lo) / span : 0.5f;
+    if (ratio < 0.0f) ratio = 0.0f;
+    if (ratio > 1.0f) ratio = 1.0f;
+
+    lv_coord_t fill_w = (lv_coord_t)lroundf(ratio * (float)TRACK_W);
+    if (fill_w > 0) {
+        lv_obj_clear_flag(s_range_fill, LV_OBJ_FLAG_HIDDEN);
+        if (lv_obj_get_width(s_range_fill) != fill_w) lv_obj_set_width(s_range_fill, fill_w);
+        ui_set_bg_color_safe(s_range_fill, diff >= 0.0f ? COL_UP : COL_DOWN);
+    } else {
+        lv_obj_add_flag(s_range_fill, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    lv_coord_t mk_x = PX + fill_w - MARK_W / 2;
+    if (mk_x < PX) mk_x = PX;
+    if (mk_x > PX + TRACK_W - MARK_W) mk_x = PX + TRACK_W - MARK_W;
+    lv_obj_clear_flag(s_range_mark, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_x(s_range_mark, mk_x);
+
+    candles_set_trend(s_candles, dir);
+}
+
+void screen_chart_show(int idx, const CandleSeries& s, const AssetData* quote) {
     if (!s_candles) return;
 
+    s_shown_idx = idx;
     char buf[40];
     if (idx >= 0 && idx < g_ui_cfg.wl_count) {
         const WlEntry& e = g_ui_cfg.wl[idx];
@@ -182,6 +257,8 @@ void screen_chart_show(int idx, const CandleSeries& s) {
     const bool show_rsi = (g_ui_cfg.chart_flags & CHART_FLAG_RSI14) != 0;
 
     if (!s.valid || s.count < 2) {
+        s_has_series = false;
+        candles_set_trend(s_candles, 0);
         ui_label_set_text_safe(s_span, "");
         ui_price_set(s_price, 0.0f);
         ui_pill_set(s_change, "--", COL_DIM, COL_SURFACE_HI);
@@ -247,42 +324,15 @@ void screen_chart_show(int idx, const CandleSeries& s) {
         if (s.k[i].l < lo) lo = s.k[i].l;
     }
 
-    ui_price_set(s_price, last.c);
+    s_has_series   = true;
+    s_series_open  = first.o;
+    s_series_close = last.c;
+    s_series_hi    = hi;
+    s_series_lo    = lo;
 
-    float diff = last.c - first.o;
-    float pct = first.o > 0.0f ? diff / first.o * 100.0f : 0.0f;
-    ui_fmt_change(buf, sizeof(buf), pct);
-    uint32_t chg_fg = (pct > 0.0f) ? COL_UP : (pct < 0.0f) ? COL_DOWN : COL_LABEL;
-    ui_pill_set(s_change, buf, chg_fg, ui_change_bg_color(pct));
+    apply_quote_ui(quote);
 
     char lvl[20];
-    fmt_level(lvl, sizeof(lvl), fabsf(diff));
-    snprintf(buf, sizeof(buf), "%s%s", diff >= 0.0f ? "+" : "-", lvl);
-    ui_label_set_text_safe(s_abs, buf);
-    lv_obj_update_layout(s_change.box);
-    lv_obj_align_to(s_abs, s_change.box, LV_ALIGN_OUT_RIGHT_MID, 8, 0);
-
-    // Visual range bar: fill up to current price position + 4x12 white indicator marker
-    float span = hi - lo;
-    float ratio = (span > 1e-9f) ? (last.c - lo) / span : 0.5f;
-    if (ratio < 0.0f) ratio = 0.0f;
-    if (ratio > 1.0f) ratio = 1.0f;
-
-    lv_coord_t fill_w = (lv_coord_t)lroundf(ratio * (float)TRACK_W);
-    if (fill_w > 0) {
-        lv_obj_clear_flag(s_range_fill, LV_OBJ_FLAG_HIDDEN);
-        if (lv_obj_get_width(s_range_fill) != fill_w) lv_obj_set_width(s_range_fill, fill_w);
-        ui_set_bg_color_safe(s_range_fill, diff >= 0.0f ? COL_UP : COL_DOWN);
-    } else {
-        lv_obj_add_flag(s_range_fill, LV_OBJ_FLAG_HIDDEN);
-    }
-
-    lv_coord_t mk_x = PX + fill_w - MARK_W / 2;
-    if (mk_x < PX) mk_x = PX;
-    if (mk_x > PX + TRACK_W - MARK_W) mk_x = PX + TRACK_W - MARK_W;
-    lv_obj_clear_flag(s_range_mark, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_set_x(s_range_mark, mk_x);
-
     const float v[4] = {first.o, hi, lo, last.c};
     for (int i = 0; i < 4; i++) {
         fmt_level(lvl, sizeof(lvl), v[i]);
@@ -291,4 +341,9 @@ void screen_chart_show(int idx, const CandleSeries& s) {
 
     snprintf(buf, sizeof(buf), "UPDATED %s", s.updated);
     ui_label_set_text_safe(s_updated, buf);
+}
+
+void screen_chart_update_quote(int idx, const AssetData& quote) {
+    if (!s_candles || !s_has_series || idx != s_shown_idx) return;
+    apply_quote_ui(&quote);
 }

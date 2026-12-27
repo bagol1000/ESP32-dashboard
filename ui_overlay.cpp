@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cmath>
+#include <time.h>
 #include "ui_overlay.h"
 #include "ui_common.h"
 
@@ -35,6 +36,18 @@ static lv_obj_t* s_colon_bot = NULL;
 static lv_obj_t* s_pomo_sub  = NULL;
 static lv_obj_t* s_prog_trk  = NULL;
 static lv_obj_t* s_prog_fill = NULL;
+
+// Standard Night Ambient Clock overlay (full-screen pure black on lv_layer_top)
+static lv_obj_t* s_night_root   = NULL;
+static lv_obj_t* s_night_hdr    = NULL;
+static lv_obj_t* s_night_hh     = NULL;
+static lv_obj_t* s_night_mm     = NULL;
+static lv_obj_t* s_night_row    = NULL;
+static lv_obj_t* s_night_box[2] = {NULL, NULL};
+static lv_obj_t* s_night_sym[2] = {NULL, NULL};
+static lv_obj_t* s_night_prc[2] = {NULL, NULL};
+static lv_obj_t* s_night_pct[2] = {NULL, NULL};
+static bool      s_night_active = false;
 
 static OverlayMode   s_mode          = OVL_NONE;
 static uint32_t      s_total_sec     = 0;
@@ -157,6 +170,49 @@ void ui_overlay_init() {
     lv_obj_set_style_bg_color(s_prog_fill, lv_color_hex(COL_EMA), 0);
     lv_obj_set_style_bg_opa(s_prog_fill, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(s_prog_fill, 3, 0);
+
+    // ---- Standard Night Ambient Clock (pure black, minimal) ----
+    s_night_root = ui_panel(top, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
+    lv_obj_set_style_bg_color(s_night_root, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_night_root, LV_OPA_COVER, 0);
+    lv_obj_add_flag(s_night_root, LV_OBJ_FLAG_HIDDEN);
+
+    s_night_hdr = ui_caps_label(s_night_root, "NIGHT", 0x6E7681);
+    lv_obj_align(s_night_hdr, LV_ALIGN_TOP_MID, 0, 26);
+
+    lv_obj_t* clk = ui_panel(s_night_root, 0, 0, 320, 80);
+    lv_obj_align(clk, LV_ALIGN_CENTER, 0, -24);
+
+    s_night_hh = ui_label(clk, "--", 0xE6EDF3, &font_light_64);
+    lv_obj_align(s_night_hh, LV_ALIGN_RIGHT_MID, -178, 0);
+
+    lv_obj_t* cd1 = ui_panel(clk, 156, 25, 7, 7);
+    lv_obj_set_style_bg_color(cd1, lv_color_hex(0x6E7681), 0);
+    lv_obj_set_style_bg_opa(cd1, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(cd1, 2, 0);
+
+    lv_obj_t* cd2 = ui_panel(clk, 156, 48, 7, 7);
+    lv_obj_set_style_bg_color(cd2, lv_color_hex(0x6E7681), 0);
+    lv_obj_set_style_bg_opa(cd2, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(cd2, 2, 0);
+
+    s_night_mm = ui_label(clk, "--", 0xE6EDF3, &font_light_64);
+    lv_obj_align(s_night_mm, LV_ALIGN_LEFT_MID, 178, 0);
+
+    s_night_row = ui_panel(s_night_root, 0, 224, SCREEN_WIDTH, 40);
+    lv_obj_set_flex_flow(s_night_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(s_night_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(s_night_row, 44, 0);
+
+    for (int i = 0; i < 2; i++) {
+        s_night_box[i] = ui_panel(s_night_row, 0, 0, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(s_night_box[i], LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(s_night_box[i], LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(s_night_box[i], 10, 0);
+        s_night_sym[i] = ui_label(s_night_box[i], "", 0x8B949E, &font_med_18);
+        s_night_prc[i] = ui_label(s_night_box[i], "", 0xE6EDF3, &font_med_18);
+        s_night_pct[i] = ui_label(s_night_box[i], "", COL_UP,   &font_med_18);
+    }
 }
 
 static void show_center_mode(bool pomo) {
@@ -275,6 +331,36 @@ void ui_overlay_show_alert(const char* symbol, float change_pct, float price, ui
     lv_obj_clear_flag(s_root, LV_OBJ_FLAG_HIDDEN);
 }
 
+void ui_overlay_show_macro_alert(const char* title, const char* countdown, const char* detail, uint32_t duration_sec) {
+    if (!s_root) ui_overlay_init();
+    if (duration_sec == 0) duration_sec = 20;
+
+    s_mode         = OVL_ALERT;
+    s_total_sec    = duration_sec;
+    s_rem_sec      = duration_sec;
+    s_running      = true;
+    s_last_tick_ms = millis();
+
+    show_center_mode(false);
+    set_card_accent(COL_DOWN);
+    ui_pill_set(s_badge, "MACRO DATA ALERT", COL_DOWN, COL_DOWN_BG);
+
+    char main_txt[64];
+    snprintf(main_txt, sizeof(main_txt), "%s   %s",
+             (countdown && countdown[0]) ? countdown : "SOON",
+             (title && title[0]) ? title : "US MACRO RELEASE");
+    ui_label_set_text_safe(s_msg_lbl, main_txt);
+    ui_label_set_text_safe(s_sub_lbl, (detail && detail[0]) ? detail : "HIGH IMPACT US RELEASE");
+
+    char tb[16];
+    snprintf(tb, sizeof(tb), "%luS", (unsigned long)duration_sec);
+    ui_label_set_text_safe(s_right, tb);
+    lv_obj_align(s_right, LV_ALIGN_TOP_RIGHT, -28, 24);
+
+    update_progress(s_rem_sec, s_total_sec);
+    lv_obj_clear_flag(s_root, LV_OBJ_FLAG_HIDDEN);
+}
+
 void ui_overlay_clear() {
     s_mode    = OVL_NONE;
     s_running = false;
@@ -284,6 +370,10 @@ void ui_overlay_clear() {
 
 bool ui_overlay_is_active() {
     return s_mode != OVL_NONE;
+}
+
+uint32_t ui_overlay_remaining_sec() {
+    return (s_mode == OVL_NONE) ? 0UL : s_rem_sec;
 }
 
 void ui_overlay_tick(unsigned long now_ms) {
@@ -322,4 +412,77 @@ void ui_overlay_tick(unsigned long now_ms) {
             update_progress(s_rem_sec, s_total_sec);
         }
     }
+}
+
+void ui_overlay_show_night(const AssetData* wl_cache, bool preview) {
+    if (!s_night_root) ui_overlay_init();
+
+    const time_t now = time(NULL);
+    char hh[4] = "--", mm[4] = "--", hdr[48];
+    if (now >= 1700000000) {
+        struct tm t;
+        localtime_r(&now, &t);
+        snprintf(hh, sizeof(hh), "%02d", t.tm_hour);
+        snprintf(mm, sizeof(mm), "%02d", t.tm_min);
+        char dbuf[16];
+        strftime(dbuf, sizeof(dbuf), "%a %d %b", &t);
+        for (char* c = dbuf; *c; c++) if (*c >= 'a' && *c <= 'z') *c = (char)(*c - 32);
+        snprintf(hdr, sizeof(hdr), "%s  \xC2\xB7  %s", preview ? "NIGHT PREVIEW" : "NIGHT", dbuf);
+    } else {
+        snprintf(hdr, sizeof(hdr), "%s", preview ? "NIGHT PREVIEW" : "NIGHT");
+    }
+    ui_label_set_text_safe(s_night_hdr, hdr);
+    lv_obj_align(s_night_hdr, LV_ALIGN_TOP_MID, 0, 26);
+    ui_label_set_text_safe(s_night_hh, hh);
+    ui_label_set_text_safe(s_night_mm, mm);
+
+    int slots[2] = {-1, -1};
+    int n = 0;
+    for (int k = 0; k < g_ui_cfg.night_sym_count && k < 2 && n < 2; k++) {
+        if (!g_ui_cfg.night_syms[k][0]) continue;
+        for (int i = 0; i < g_ui_cfg.wl_count; i++) {
+            if (strcasecmp(g_ui_cfg.wl[i].symbol, g_ui_cfg.night_syms[k]) == 0) {
+                if (n == 0 || slots[0] != i) slots[n++] = i;
+                break;
+            }
+        }
+    }
+    if (n == 0 && g_ui_cfg.wl_count > 0) slots[n++] = 0;
+
+    for (int k = 0; k < 2; k++) {
+        if (k < n) {
+            const int idx = slots[k];
+            lv_obj_clear_flag(s_night_box[k], LV_OBJ_FLAG_HIDDEN);
+            ui_label_set_text_safe(s_night_sym[k], g_ui_cfg.wl[idx].symbol);
+            const bool has_q = wl_cache && wl_cache[idx].valid &&
+                               wl_cache[idx].price > 0.0f && isfinite(wl_cache[idx].price);
+            if (has_q) {
+                char pbuf[16], cbuf[16];
+                ui_fmt_price(pbuf, sizeof(pbuf), wl_cache[idx].price);
+                const float pct = isfinite(wl_cache[idx].change_pct) ? wl_cache[idx].change_pct : 0.0f;
+                ui_fmt_change(cbuf, sizeof(cbuf), pct);
+                ui_label_set_text_safe(s_night_prc[k], pbuf);
+                ui_label_set_text_safe(s_night_pct[k], cbuf);
+                ui_set_change_color(s_night_pct[k], pct);
+            } else {
+                ui_label_set_text_safe(s_night_prc[k], "--");
+                ui_label_set_text_safe(s_night_pct[k], "");
+            }
+        } else {
+            lv_obj_add_flag(s_night_box[k], LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
+    s_night_active = true;
+    lv_obj_clear_flag(s_night_root, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(s_night_root);
+}
+
+void ui_overlay_clear_night() {
+    s_night_active = false;
+    if (s_night_root) lv_obj_add_flag(s_night_root, LV_OBJ_FLAG_HIDDEN);
+}
+
+bool ui_overlay_night_is_active() {
+    return s_night_active;
 }
