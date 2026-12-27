@@ -417,6 +417,7 @@ static void evaluate_auto_alerts(int wl_idx, const AssetData& a, unsigned long n
             memset(&ovl, 0, sizeof(ovl));
             ovl.type         = OVL_CMD_ALERT;
             strncpy(ovl.text, a.symbol, sizeof(ovl.text) - 1);
+            strncpy(ovl.label, "Alert cenowy", sizeof(ovl.label) - 1);
             ovl.change_pct   = a.change_pct;
             ovl.price        = a.price;
             ovl.duration_sec = (g_ui_cfg.bm_duration_sec >= 5) ? g_ui_cfg.bm_duration_sec : 20U;
@@ -434,6 +435,7 @@ static void evaluate_auto_alerts(int wl_idx, const AssetData& a, unsigned long n
                 memset(&ovl, 0, sizeof(ovl));
                 ovl.type         = OVL_CMD_ALERT;
                 strncpy(ovl.text, a.symbol, sizeof(ovl.text) - 1);
+                strncpy(ovl.label, "Du\xC5\xBCy ruch", sizeof(ovl.label) - 1);
                 ovl.change_pct   = a.change_pct;
                 ovl.price        = a.price;
                 ovl.duration_sec = (g_ui_cfg.bm_duration_sec >= 5) ? g_ui_cfg.bm_duration_sec : 20U;
@@ -698,7 +700,7 @@ static bool ui_apply_config(bool first) {
             if (s_ovl_cur.type == OVL_CMD_POMODORO) {
                 s_ovl_cur.remaining_sec = rem;
                 if (rem == 0) s_ovl_cur.running = false;
-            } else if (s_ovl_cur.type == OVL_CMD_ALERT) {
+            } else if (s_ovl_cur.type == OVL_CMD_ALERT || s_ovl_cur.type == OVL_CMD_MACRO_ALERT) {
                 s_ovl_cur.duration_sec = (rem > 0) ? rem : 1UL;
             } else if (s_ovl_cur.type == OVL_CMD_MESSAGE && s_ovl_cur.duration_sec > 0) {
                 s_ovl_cur.duration_sec = (rem > 0) ? rem : 1UL;
@@ -969,7 +971,7 @@ static void show_active_overlay(const OverlayCmd& ovl) {
                 ui_overlay_show_pomodoro(ovl.label, ovl.total_sec, ovl.remaining_sec, ovl.running);
                 break;
             case OVL_CMD_ALERT:
-                ui_overlay_show_alert(ovl.text, ovl.change_pct, ovl.price, ovl.duration_sec);
+                ui_overlay_show_alert(ovl.text, ovl.change_pct, ovl.price, ovl.duration_sec, ovl.label);
                 break;
             case OVL_CMD_MACRO_ALERT:
                 ui_overlay_show_macro_alert(ovl.text, ovl.label, ovl.detail, ovl.duration_sec);

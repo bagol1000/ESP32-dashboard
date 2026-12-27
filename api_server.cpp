@@ -806,6 +806,8 @@ static void handle_control() {
             ovl.type = OVL_CMD_ALERT;
             const char* sym = in["symbol"] | "ALERT";
             strncpy(ovl.text, sym, sizeof(ovl.text) - 1);
+            const char* lbl = in["label"] | "";
+            if (lbl[0]) strncpy(ovl.label, lbl, sizeof(ovl.label) - 1);
             ovl.change_pct   = in["change_pct"] | 0.0f;
             ovl.price        = in["price"] | 0.0f;
             const long dur   = in["duration_sec"] | 15L;

@@ -2,51 +2,71 @@
 #include <cstdio>
 #include <cstring>
 #include <cmath>
+#include <cstdlib>
 #include <time.h>
 #include "ui_overlay.h"
 #include "ui_common.h"
+#include "ui_std.h"
 
-// ST7701-safe overlays on lv_layer_top(): pure LV_OPA_COVER, 2 px borders/accents,
-// >= 14 px SemiBold/Medium text, and digit-only font_light_64 for MM / SS with drawn colon dots.
+// Full-bleed Standard overlays on lv_layer_top() matching finboard-handoff/prototyp/Lcd.dc.html.
+// Hard ST7701 constraints:
+//   - Safe area 820 x 311 (y = 0..310); y = 311..319 remains pure #000000 via s_black_mask.
+//   - All fills are LV_OPA_COVER; opacity 0.72 headers are pre-mixed via std_mix_rgb().
+//   - All widgets are created once in ui_overlay_init() and updated in place (zero dynamic allocs).
 
 enum OverlayMode : uint8_t {
-    OVL_NONE     = 0,
-    OVL_MESSAGE  = 1,
-    OVL_POMODORO = 2,
-    OVL_ALERT    = 3
+    OVL_NONE        = 0,
+    OVL_MESSAGE     = 1,
+    OVL_POMODORO    = 2,
+    OVL_ALERT       = 3,
+    OVL_MACRO_ALERT = 4
 };
 
-static const lv_coord_t CARD_W  = 660;
-static const lv_coord_t CARD_H  = 226;
-static const lv_coord_t PROG_W  = 600;
-static const lv_coord_t PROG_H  = 6;
+static const lv_coord_t PROG_H = 12;
+static const lv_coord_t PROG_Y = STD_SAFE_H - PROG_H; // y = 299..310 (above 9 px black mask)
+static const uint32_t   INK_DARK      = 0x0B0D10U;
+static const uint32_t   COL_MACRO_RED = 0xD8200FU;
+static const uint32_t   COL_NIGHT_BG  = 0x050507U;
+static const uint32_t   COL_NIGHT_FG  = 0xC9CEDAU;
+static const uint32_t   COL_NIGHT_SUB = 0x8D93A3U;
 
-static lv_obj_t* s_root      = NULL;
-static lv_obj_t* s_card      = NULL;
-static lv_obj_t* s_accent    = NULL;
-static UiPill    s_badge     = {NULL, NULL};
-static lv_obj_t* s_right     = NULL;
-static lv_obj_t* s_msg_lbl   = NULL;
-static lv_obj_t* s_sub_lbl   = NULL;
-static lv_obj_t* s_pomo_box  = NULL;
-static lv_obj_t* s_pomo_mm   = NULL;
-static lv_obj_t* s_pomo_ss   = NULL;
-static lv_obj_t* s_colon_top = NULL;
-static lv_obj_t* s_colon_bot = NULL;
-static lv_obj_t* s_pomo_sub  = NULL;
-static lv_obj_t* s_prog_trk  = NULL;
-static lv_obj_t* s_prog_fill = NULL;
+// Main overlay container (covers 820 x 311 on lv_layer_top)
+static lv_obj_t* s_root        = NULL;
+static lv_obj_t* s_top_left    = NULL;
+static lv_obj_t* s_top_right   = NULL;
 
-// Standard Night Ambient Clock overlay (full-screen pure black on lv_layer_top)
+// Pane 1: Komunikat
+static lv_obj_t* s_pane_msg    = NULL;
+static lv_obj_t* s_msg_lbl     = NULL;
+
+// Pane 2: Pomodoro
+static lv_obj_t* s_pane_pomo   = NULL;
+static lv_obj_t* s_pomo_lbl    = NULL;
+
+// Pane 3: Big Mover / Price Alert
+static lv_obj_t* s_pane_alert  = NULL;
+static lv_obj_t* s_alert_sym   = NULL;
+static lv_obj_t* s_alert_prc   = NULL;
+static lv_obj_t* s_alert_pct   = NULL;
+
+// Pane 4: Full-screen US Macro Alert
+static lv_obj_t* s_pane_mal    = NULL;
+static lv_obj_t* s_mal_cnt     = NULL;
+static lv_obj_t* s_mal_title   = NULL;
+static lv_obj_t* s_mal_detail  = NULL;
+
+// Shared bottom 12 px progress bar (Komunikat & Pomodoro)
+static lv_obj_t* s_prog_trk    = NULL;
+static lv_obj_t* s_prog_fill   = NULL;
+
+// Night Ambient Clock overlay (always dark #050507, 820 x 311)
 static lv_obj_t* s_night_root   = NULL;
-static lv_obj_t* s_night_hdr    = NULL;
-static lv_obj_t* s_night_hh     = NULL;
-static lv_obj_t* s_night_mm     = NULL;
-static lv_obj_t* s_night_row    = NULL;
+static lv_obj_t* s_night_clk    = NULL;
+static lv_obj_t* s_night_date   = NULL;
+static lv_obj_t* s_night_col    = NULL;
 static lv_obj_t* s_night_box[2] = {NULL, NULL};
 static lv_obj_t* s_night_sym[2] = {NULL, NULL};
 static lv_obj_t* s_night_prc[2] = {NULL, NULL};
-static lv_obj_t* s_night_pct[2] = {NULL, NULL};
 static bool      s_night_active = false;
 
 static OverlayMode   s_mode          = OVL_NONE;
@@ -54,29 +74,94 @@ static uint32_t      s_total_sec     = 0;
 static uint32_t      s_rem_sec       = 0;
 static bool          s_running       = false;
 static unsigned long s_last_tick_ms  = 0;
+static int           s_last_clk_min  = -1;
+static bool          s_mal_countdown = false;
+static uint32_t      s_mal_sec       = 0;
+
+// ---------------------------------------------------------------- helpers
+
+static void strip_obj(lv_obj_t* o) {
+    lv_obj_remove_style_all(o);
+    lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+}
 
 static void fmt_mmss(char* buf, size_t sz, uint32_t sec) {
     unsigned long m = sec / 60UL;
     unsigned long s = sec % 60UL;
+    if (m > 999UL) m = 999UL;
     snprintf(buf, sz, "%02lu:%02lu", m, s);
 }
 
-static void set_card_accent(uint32_t col) {
-    if (s_card)   lv_obj_set_style_border_color(s_card, lv_color_hex(col), 0);
-    if (s_accent) ui_set_bg_color_safe(s_accent, col);
-    if (s_prog_fill) ui_set_bg_color_safe(s_prog_fill, col);
+static bool fmt_clock_hhmm(char* buf, size_t sz, int* out_min = NULL) {
+    const time_t now = time(NULL);
+    if (now < 1700000000) {
+        buf[0] = '\0';
+        if (out_min) *out_min = -1;
+        return false;
+    }
+    struct tm t;
+    localtime_r(&now, &t);
+    snprintf(buf, sz, "%02d:%02d", t.tm_hour, t.tm_min);
+    if (out_min) *out_min = t.tm_hour * 60 + t.tm_min;
+    return true;
 }
 
-static void update_progress(uint32_t rem, uint32_t total) {
+static void set_top_bar(const char* left, const char* right, uint32_t col,
+                        const lv_font_t* font, lv_coord_t pad_x, lv_coord_t y) {
+    lv_obj_set_style_text_font(s_top_left, font, 0);
+    lv_obj_set_style_text_font(s_top_right, font, 0);
+    ui_set_color_safe(s_top_left, col);
+    ui_set_color_safe(s_top_right, col);
+    ui_label_set_text_safe(s_top_left, left ? left : "");
+    ui_label_set_text_safe(s_top_right, right ? right : "");
+    lv_obj_align(s_top_left, LV_ALIGN_TOP_LEFT, pad_x, y);
+    lv_obj_align(s_top_right, LV_ALIGN_TOP_RIGHT, -pad_x, y);
+}
+
+static void update_top_clock(lv_coord_t pad_x, lv_coord_t y, bool force) {
+    char clk[8];
+    int cur_min = -1;
+    fmt_clock_hhmm(clk, sizeof(clk), &cur_min);
+    if (!force && cur_min == s_last_clk_min) return;
+    s_last_clk_min = cur_min;
+    ui_label_set_text_safe(s_top_right, clk);
+    lv_obj_align(s_top_right, LV_ALIGN_TOP_RIGHT, -pad_x, y);
+}
+
+static void show_only_pane(lv_obj_t* active) {
+    lv_obj_t* panes[4] = {s_pane_msg, s_pane_pomo, s_pane_alert, s_pane_mal};
+    for (int i = 0; i < 4; i++) {
+        if (!panes[i]) continue;
+        if (panes[i] == active) lv_obj_clear_flag(panes[i], LV_OBJ_FLAG_HIDDEN);
+        else                    lv_obj_add_flag(panes[i], LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void restore_std_chrome_if_idle() {
+    if (s_mode == OVL_NONE && !s_night_active) {
+        const bool show_prog = (g_ui_cfg.ui_style != UI_STYLE_POSTER) &&
+                               std_screen_is_fullbleed(g_current_scr);
+        std_chrome_set_prog_visible(show_prog);
+    }
+}
+
+static void set_bottom_progress(bool show_track, uint32_t track_col, uint32_t fill_col,
+                                uint32_t num, uint32_t den) {
     if (!s_prog_trk || !s_prog_fill) return;
-    if (total == 0) {
+    if (den == 0) {
         lv_obj_add_flag(s_prog_trk, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(s_prog_fill, LV_OBJ_FLAG_HIDDEN);
         return;
     }
-    lv_obj_clear_flag(s_prog_trk, LV_OBJ_FLAG_HIDDEN);
-    uint32_t clamped = rem > total ? total : rem;
-    lv_coord_t w = (lv_coord_t)((uint64_t)PROG_W * clamped / total);
+    if (show_track) {
+        ui_set_bg_color_safe(s_prog_trk, track_col);
+        lv_obj_clear_flag(s_prog_trk, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(s_prog_trk, LV_OBJ_FLAG_HIDDEN);
+    }
+    uint32_t clamped = (num > den) ? den : num;
+    lv_coord_t w = (lv_coord_t)((uint64_t)STD_SCREEN_W * clamped / den);
+    ui_set_bg_color_safe(s_prog_fill, fill_col);
     if (w > 0) {
         lv_obj_clear_flag(s_prog_fill, LV_OBJ_FLAG_HIDDEN);
         if (lv_obj_get_width(s_prog_fill) != w) lv_obj_set_width(s_prog_fill, w);
@@ -85,176 +170,270 @@ static void update_progress(uint32_t rem, uint32_t total) {
     }
 }
 
-static void update_pomodoro_digits() {
-    char mb[8], sb[8];
-    unsigned long m = s_rem_sec / 60UL;
-    unsigned long s = s_rem_sec % 60UL;
-    if (m > 999UL) m = 999UL;
-    snprintf(mb, sizeof(mb), "%02lu", m);
-    snprintf(sb, sizeof(sb), "%02lu", s);
-    ui_label_set_text_safe(s_pomo_mm, mb);
-    ui_label_set_text_safe(s_pomo_ss, sb);
-    update_progress(s_rem_sec, s_total_sec);
+static bool is_caps88_safe(const char* s) {
+    if (!s || !s[0]) return false;
+    size_t len = 0;
+    for (const char* p = s; *p; p++, len++) {
+        const char c = *p;
+        const bool ok = (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                        c == ' ' || c == '-' || c == '.';
+        if (!ok) return false;
+    }
+    return len <= 6;
 }
+
+static bool is_caps54_safe(const char* s) {
+    if (!s || !s[0]) return false;
+    size_t len = 0;
+    for (const char* p = s; *p; p++, len++) {
+        const char c = *p;
+        const bool ok = (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                        c == ' ' || c == '$' || c == '%' || c == '+' ||
+                        c == ',' || c == '-' || c == '.';
+        if (!ok) return false;
+    }
+    return len <= 9;
+}
+
+// Convert ASCII decimal dot to Polish comma and ASCII leading minus to Unicode minus
+static void normalize_pl_value(const char* src, char* dst, size_t sz) {
+    if (!dst || sz == 0) return;
+    dst[0] = '\0';
+    if (!src) return;
+    while (*src == ' ') src++;
+    size_t di = 0;
+    for (size_t i = 0; src[i] && di + 4 < sz; i++) {
+        const char c = src[i];
+        if (c == '-' && (i == 0 || src[i - 1] == ' ')) {
+            memcpy(dst + di, STD_MINUS, 3);
+            di += 3;
+        } else if (c == '.' && i > 0 && src[i - 1] >= '0' && src[i - 1] <= '9' &&
+                   src[i + 1] >= '0' && src[i + 1] <= '9') {
+            dst[di++] = ',';
+        } else {
+            dst[di++] = c;
+        }
+    }
+    while (di > 0 && dst[di - 1] == ' ') di--;
+    dst[di] = '\0';
+}
+
+// Format firmware's "F 3.50%  /  P 3.75%" detail into clean Polish ("prognoza 3,50%")
+static void format_macro_detail_pl(const char* detail, char* out, size_t sz) {
+    if (!out || sz == 0) return;
+    out[0] = '\0';
+    if (!detail || !detail[0]) return;
+
+    if (detail[0] == 'F' && detail[1] == ' ') {
+        const char* f_start = detail + 2;
+        const char* slash = strstr(f_start, "/");
+        char f_raw[32] = "";
+        char p_raw[32] = "";
+        if (slash) {
+            size_t flen = (size_t)(slash - f_start);
+            if (flen >= sizeof(f_raw)) flen = sizeof(f_raw) - 1;
+            memcpy(f_raw, f_start, flen);
+            f_raw[flen] = '\0';
+            const char* p_ptr = slash + 1;
+            while (*p_ptr == ' ') p_ptr++;
+            if (p_ptr[0] == 'P' && p_ptr[1] == ' ') p_ptr += 2;
+            strncpy(p_raw, p_ptr, sizeof(p_raw) - 1);
+        } else {
+            strncpy(f_raw, f_start, sizeof(f_raw) - 1);
+        }
+        char f_pl[40], p_pl[40];
+        normalize_pl_value(f_raw, f_pl, sizeof(f_pl));
+        normalize_pl_value(p_raw, p_pl, sizeof(p_pl));
+        const bool has_f = f_pl[0] && strcmp(f_pl, "--") != 0 && strcmp(f_pl, STD_EMDASH) != 0;
+        const bool has_p = p_pl[0] && strcmp(p_pl, "--") != 0 && strcmp(p_pl, STD_EMDASH) != 0;
+        if (has_f)      snprintf(out, sz, "prognoza %s", f_pl);
+        else if (has_p) snprintf(out, sz, "poprz. %s", p_pl);
+        return;
+    }
+
+    normalize_pl_value(detail, out, sz);
+}
+
+static void update_pomodoro_view() {
+    char tb[16];
+    fmt_mmss(tb, sizeof(tb), s_rem_sec);
+    const unsigned long m = s_rem_sec / 60UL;
+    const lv_font_t* f = (m >= 100UL) ? STD_FONT_168N : STD_FONT_196N;
+    if (lv_obj_get_style_text_font(s_pomo_lbl, 0) != f) {
+        lv_obj_set_style_text_font(s_pomo_lbl, f, 0);
+    }
+    const bool done = (s_rem_sec == 0);
+    ui_set_color_safe(s_pomo_lbl, done ? COL_UP : COL_TEXT);
+    ui_label_set_text_safe(s_pomo_lbl, tb);
+
+    const uint32_t elapsed = (s_total_sec > s_rem_sec) ? (s_total_sec - s_rem_sec) : s_total_sec;
+    set_bottom_progress(true, COL_LINE, done ? COL_UP : COL_ACCENT, elapsed, s_total_sec);
+}
+
+static void update_macro_countdown_label() {
+    char tb[16];
+    fmt_mmss(tb, sizeof(tb), s_mal_sec);
+    ui_label_set_text_safe(s_mal_cnt, tb);
+}
+
+// ---------------------------------------------------------------- init
 
 void ui_overlay_init() {
     if (s_root) return;
     lv_obj_t* top = lv_layer_top();
 
-    // Opaque content-area cover (leaves header 0..31 and bottom dots/9px strip 306..319 visible)
-    s_root = ui_panel(top, 0, CONTENT_Y, CONTENT_W, CONTENT_H);
-    lv_obj_set_style_bg_color(s_root, lv_color_hex(COL_BG), 0);
-    lv_obj_set_style_bg_opa(s_root, LV_OPA_COVER, 0);
+    // Full-bleed safe-area root (820 x 311, leaving y = 311..319 pure black via s_black_mask)
+    s_root = std_box(top, 0, 0, STD_SCREEN_W, STD_SAFE_H, COL_BG, 0);
     lv_obj_add_flag(s_root, LV_OBJ_FLAG_HIDDEN);
 
-    s_card = ui_panel(s_root, (CONTENT_W - CARD_W) / 2, (CONTENT_H - CARD_H) / 2, CARD_W, CARD_H);
-    lv_obj_set_style_bg_color(s_card, lv_color_hex(COL_SURFACE), 0);
-    lv_obj_set_style_bg_opa(s_card, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(s_card, 12, 0);
-    lv_obj_set_style_border_width(s_card, HAIRLINE_H, 0);
-    lv_obj_set_style_border_color(s_card, lv_color_hex(COL_EMA), 0);
-    lv_obj_set_style_clip_corner(s_card, true, 0);
+    s_top_left  = std_label(s_root, "", COL_TEXT, STD_FONT_28);
+    s_top_right = std_label(s_root, "", COL_TEXT, STD_FONT_28);
 
-    s_accent = ui_panel(s_card, 0, 0, CARD_W, HAIRLINE_H);
-    lv_obj_set_style_bg_color(s_accent, lv_color_hex(COL_EMA), 0);
-    lv_obj_set_style_bg_opa(s_accent, LV_OPA_COVER, 0);
+    // ---- Pane 1: Komunikat (full-bleed COL_ACCENT_RAW, #0B0D10 ink) ----
+    s_pane_msg = lv_obj_create(s_root);
+    strip_obj(s_pane_msg);
+    lv_obj_set_pos(s_pane_msg, 32, 58);
+    lv_obj_set_size(s_pane_msg, STD_SCREEN_W - 64, PROG_Y - 64);
+    lv_obj_set_flex_flow(s_pane_msg, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(s_pane_msg, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
-    s_badge = ui_pill_create(s_card, "MESSAGE", COL_EMA, COL_SURFACE_HI, FONT_LABEL, 9, 2);
-    lv_obj_set_pos(s_badge.box, 28, 20);
-
-    s_right = ui_caps_label(s_card, "", COL_LABEL);
-    lv_obj_align(s_right, LV_ALIGN_TOP_RIGHT, -28, 24);
-
-    // Message / Alert center text
-    s_msg_lbl = ui_label(s_card, "", COL_TEXT, &font_med_22);
-    lv_obj_set_width(s_msg_lbl, CARD_W - 64);
+    s_msg_lbl = std_label(s_pane_msg, "", INK_DARK, STD_FONT_64B);
+    lv_obj_set_width(s_msg_lbl, STD_SCREEN_W - 64);
     lv_label_set_long_mode(s_msg_lbl, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_align(s_msg_lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(s_msg_lbl, LV_ALIGN_CENTER, 0, -6);
+    lv_obj_set_style_text_align(s_msg_lbl, LV_TEXT_ALIGN_LEFT, 0);
+    lv_obj_set_style_text_letter_space(s_msg_lbl, -2, 0);
+    lv_obj_set_style_text_line_space(s_msg_lbl, -4, 0);
 
-    s_sub_lbl = ui_label(s_card, "", COL_LABEL, &font_med_18);
-    lv_obj_set_width(s_sub_lbl, CARD_W - 64);
-    lv_obj_set_style_text_align(s_sub_lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(s_sub_lbl, LV_ALIGN_CENTER, 0, 38);
+    // ---- Pane 2: Pomodoro (full-bleed COL_BG, huge 196 px MM:SS) ----
+    s_pane_pomo = lv_obj_create(s_root);
+    strip_obj(s_pane_pomo);
+    lv_obj_set_pos(s_pane_pomo, 24, 54);
+    lv_obj_set_size(s_pane_pomo, STD_SCREEN_W - 48, PROG_Y - 56);
+    lv_obj_set_flex_flow(s_pane_pomo, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(s_pane_pomo, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
-    // Pomodoro center timer: [MM] [:] [SS] with drawn dots (font_light_64 has digits only)
-    s_pomo_box = ui_panel(s_card, 0, 0, 320, 74);
-    lv_obj_align(s_pomo_box, LV_ALIGN_CENTER, 0, -10);
+    s_pomo_lbl = std_label(s_pane_pomo, "25:00", COL_TEXT, STD_FONT_196N);
+    lv_obj_set_style_text_letter_space(s_pomo_lbl, -5, 0);
 
-    s_pomo_mm = ui_label(s_pomo_box, "25", COL_TEXT, &font_light_64);
-    lv_obj_align(s_pomo_mm, LV_ALIGN_RIGHT_MID, -178, 0);
+    // ---- Pane 3: Big Mover / Price Alert (full-bleed UP/DOWN_RAW, #0B0D10 ink) ----
+    s_pane_alert = lv_obj_create(s_root);
+    strip_obj(s_pane_alert);
+    lv_obj_set_pos(s_pane_alert, 32, 62);
+    lv_obj_set_size(s_pane_alert, STD_SCREEN_W - 64, STD_SAFE_H - 76);
 
-    s_colon_top = ui_panel(s_pomo_box, 156, 22, 7, 7);
-    lv_obj_set_style_bg_color(s_colon_top, lv_color_hex(COL_LABEL), 0);
-    lv_obj_set_style_bg_opa(s_colon_top, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(s_colon_top, 2, 0);
+    lv_obj_t* al_left = lv_obj_create(s_pane_alert);
+    strip_obj(al_left);
+    lv_obj_set_pos(al_left, 0, 0);
+    lv_obj_set_size(al_left, 360, STD_SAFE_H - 76);
+    lv_obj_set_flex_flow(al_left, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(al_left, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_row(al_left, 4, 0);
 
-    s_colon_bot = ui_panel(s_pomo_box, 156, 45, 7, 7);
-    lv_obj_set_style_bg_color(s_colon_bot, lv_color_hex(COL_LABEL), 0);
-    lv_obj_set_style_bg_opa(s_colon_bot, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(s_colon_bot, 2, 0);
+    s_alert_sym = std_label(al_left, "", INK_DARK, STD_FONT_88C);
+    lv_obj_set_style_text_letter_space(s_alert_sym, -2, 0);
+    s_alert_prc = std_label(al_left, "", INK_DARK, STD_FONT_44N);
 
-    s_pomo_ss = ui_label(s_pomo_box, "00", COL_TEXT, &font_light_64);
-    lv_obj_align(s_pomo_ss, LV_ALIGN_LEFT_MID, 178, 0);
+    s_alert_pct = std_label(s_pane_alert, "", INK_DARK, STD_FONT_154N);
+    lv_obj_set_style_text_letter_space(s_alert_pct, -5, 0);
+    lv_obj_align(s_alert_pct, LV_ALIGN_RIGHT_MID, 0, 0);
 
-    s_pomo_sub = ui_caps_label(s_card, "", COL_LABEL);
-    lv_obj_align(s_pomo_sub, LV_ALIGN_CENTER, 0, 46);
+    // ---- Pane 4: Full-screen US Macro Alert (#D8200F, #FFFFFF ink) ----
+    s_pane_mal = lv_obj_create(s_root);
+    strip_obj(s_pane_mal);
+    lv_obj_set_pos(s_pane_mal, 40, 58);
+    lv_obj_set_size(s_pane_mal, STD_SCREEN_W - 80, STD_SAFE_H - 76);
 
-    // Bottom progress bar inside card
-    s_prog_trk = ui_panel(s_card, (CARD_W - PROG_W) / 2, CARD_H - 26, PROG_W, PROG_H);
-    lv_obj_set_style_bg_color(s_prog_trk, lv_color_hex(COL_TRACK), 0);
-    lv_obj_set_style_bg_opa(s_prog_trk, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(s_prog_trk, 3, 0);
+    s_mal_cnt = std_label(s_pane_mal, "00:00", 0xFFFFFF, STD_FONT_168N);
+    lv_obj_set_style_text_letter_space(s_mal_cnt, -5, 0);
+    lv_obj_set_pos(s_mal_cnt, -2, 10);
 
-    s_prog_fill = ui_panel(s_card, (CARD_W - PROG_W) / 2, CARD_H - 26, PROG_W, PROG_H);
-    lv_obj_set_style_bg_color(s_prog_fill, lv_color_hex(COL_EMA), 0);
-    lv_obj_set_style_bg_opa(s_prog_fill, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(s_prog_fill, 3, 0);
+    s_mal_title = std_label(s_pane_mal, "", 0xFFFFFF, STD_FONT_36B);
+    lv_label_set_long_mode(s_mal_title, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(s_mal_title, 440);
+    lv_obj_align(s_mal_title, LV_ALIGN_BOTTOM_LEFT, 0, -4);
 
-    // ---- Standard Night Ambient Clock (pure black, minimal) ----
-    s_night_root = ui_panel(top, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
-    lv_obj_set_style_bg_color(s_night_root, lv_color_black(), 0);
-    lv_obj_set_style_bg_opa(s_night_root, LV_OPA_COVER, 0);
+    s_mal_detail = std_label(s_pane_mal, "", 0xFFFFFF, STD_FONT_28);
+    lv_obj_align(s_mal_detail, LV_ALIGN_BOTTOM_RIGHT, 0, -6);
+
+    // ---- Shared bottom 12 px progress bar (y = 299..310) ----
+    s_prog_trk  = std_box(s_root, 0, PROG_Y, STD_SCREEN_W, PROG_H, COL_LINE, 0);
+    s_prog_fill = std_box(s_root, 0, PROG_Y, 0, PROG_H, COL_ACCENT, 0);
+    lv_obj_add_flag(s_prog_trk, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_prog_fill, LV_OBJ_FLAG_HIDDEN);
+
+    // ---- Standard Night Ambient Clock (always dark #050507, 820 x 311) ----
+    s_night_root = std_box(top, 0, 0, STD_SCREEN_W, STD_SAFE_H, COL_NIGHT_BG, 0);
     lv_obj_add_flag(s_night_root, LV_OBJ_FLAG_HIDDEN);
 
-    s_night_hdr = ui_caps_label(s_night_root, "NIGHT", 0x6E7681);
-    lv_obj_align(s_night_hdr, LV_ALIGN_TOP_MID, 0, 26);
+    s_night_clk = std_label(s_night_root, "--:--", COL_NIGHT_FG, STD_FONT_168N);
+    lv_obj_set_style_text_letter_space(s_night_clk, -5, 0);
+    lv_obj_set_pos(s_night_clk, 44, 42);
 
-    lv_obj_t* clk = ui_panel(s_night_root, 0, 0, 320, 80);
-    lv_obj_align(clk, LV_ALIGN_CENTER, 0, -24);
+    s_night_date = std_label(s_night_root, "", COL_NIGHT_SUB, STD_FONT_32);
+    lv_obj_set_pos(s_night_date, 48, 224);
 
-    s_night_hh = ui_label(clk, "--", 0xE6EDF3, &font_light_64);
-    lv_obj_align(s_night_hh, LV_ALIGN_RIGHT_MID, -178, 0);
-
-    lv_obj_t* cd1 = ui_panel(clk, 156, 25, 7, 7);
-    lv_obj_set_style_bg_color(cd1, lv_color_hex(0x6E7681), 0);
-    lv_obj_set_style_bg_opa(cd1, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(cd1, 2, 0);
-
-    lv_obj_t* cd2 = ui_panel(clk, 156, 48, 7, 7);
-    lv_obj_set_style_bg_color(cd2, lv_color_hex(0x6E7681), 0);
-    lv_obj_set_style_bg_opa(cd2, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(cd2, 2, 0);
-
-    s_night_mm = ui_label(clk, "--", 0xE6EDF3, &font_light_64);
-    lv_obj_align(s_night_mm, LV_ALIGN_LEFT_MID, 178, 0);
-
-    s_night_row = ui_panel(s_night_root, 0, 224, SCREEN_WIDTH, 40);
-    lv_obj_set_flex_flow(s_night_row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(s_night_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(s_night_row, 44, 0);
+    s_night_col = lv_obj_create(s_night_root);
+    strip_obj(s_night_col);
+    lv_obj_set_pos(s_night_col, 460, 0);
+    lv_obj_set_size(s_night_col, STD_SCREEN_W - 460 - 44, STD_SAFE_H);
+    lv_obj_set_flex_flow(s_night_col, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(s_night_col, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
+    lv_obj_set_style_pad_row(s_night_col, 22, 0);
 
     for (int i = 0; i < 2; i++) {
-        s_night_box[i] = ui_panel(s_night_row, 0, 0, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-        lv_obj_set_flex_flow(s_night_box[i], LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(s_night_box[i], LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_column(s_night_box[i], 10, 0);
-        s_night_sym[i] = ui_label(s_night_box[i], "", 0x8B949E, &font_med_18);
-        s_night_prc[i] = ui_label(s_night_box[i], "", 0xE6EDF3, &font_med_18);
-        s_night_pct[i] = ui_label(s_night_box[i], "", COL_UP,   &font_med_18);
+        s_night_box[i] = lv_obj_create(s_night_col);
+        strip_obj(s_night_box[i]);
+        lv_obj_set_size(s_night_box[i], LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(s_night_box[i], LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(s_night_box[i], LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
+        lv_obj_set_style_pad_row(s_night_box[i], 2, 0);
+
+        s_night_sym[i] = std_label(s_night_box[i], "", COL_NIGHT_SUB, STD_FONT_28);
+        s_night_prc[i] = std_label(s_night_box[i], "", COL_NIGHT_FG,  STD_FONT_44N);
     }
 }
 
-static void show_center_mode(bool pomo) {
-    if (pomo) {
-        lv_obj_add_flag(s_msg_lbl, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(s_sub_lbl, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_clear_flag(s_pomo_box, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_clear_flag(s_pomo_sub, LV_OBJ_FLAG_HIDDEN);
-    } else {
-        lv_obj_clear_flag(s_msg_lbl, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_clear_flag(s_sub_lbl, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(s_pomo_box, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(s_pomo_sub, LV_OBJ_FLAG_HIDDEN);
-    }
-}
+// ---------------------------------------------------------------- show_*
 
 void ui_overlay_show_message(const char* text, uint32_t duration_sec) {
     if (!s_root) ui_overlay_init();
-    s_mode         = OVL_MESSAGE;
-    s_total_sec    = duration_sec;
-    s_rem_sec      = duration_sec;
-    s_running      = (duration_sec > 0);
-    s_last_tick_ms = millis();
+    s_mode          = OVL_MESSAGE;
+    s_total_sec     = duration_sec;
+    s_rem_sec       = duration_sec;
+    s_running       = (duration_sec > 0);
+    s_last_tick_ms  = millis();
+    s_last_clk_min  = -1;
+    s_mal_countdown = false;
 
-    show_center_mode(false);
-    set_card_accent(COL_EMA);
-    ui_pill_set(s_badge, "MESSAGE", COL_EMA, COL_WARN_BG);
-    ui_label_set_text_safe(s_msg_lbl, (text && text[0]) ? text : " ");
-    ui_label_set_text_safe(s_sub_lbl, "");
+    const uint32_t bg  = COL_ACCENT_RAW;
+    const uint32_t top = std_mix_rgb(INK_DARK, bg, 72);
+    ui_set_bg_color_safe(s_root, bg);
+    show_only_pane(s_pane_msg);
 
+    char rbuf[28];
     if (duration_sec > 0) {
-        char tb[24], mm[12];
+        char mm[12];
         fmt_mmss(mm, sizeof(mm), duration_sec);
-        snprintf(tb, sizeof(tb), "%s LEFT", mm);
-        ui_label_set_text_safe(s_right, tb);
+        snprintf(rbuf, sizeof(rbuf), "jeszcze %s", mm);
     } else {
-        ui_label_set_text_safe(s_right, "PINNED");
+        strcpy(rbuf, "na sta\xC5\x82" "e");
     }
-    lv_obj_align(s_right, LV_ALIGN_TOP_RIGHT, -28, 24);
-    update_progress(s_rem_sec, s_total_sec);
+    set_top_bar("Komunikat", rbuf, top, STD_FONT_28, 32, 22);
 
+    const char* body = (text && text[0]) ? text : " ";
+    const size_t len = strlen(body);
+    const lv_font_t* mf = (len > 44) ? STD_FONT_36B : STD_FONT_64B;
+    lv_obj_set_style_text_font(s_msg_lbl, mf, 0);
+    lv_obj_set_style_text_letter_space(s_msg_lbl, (len > 44) ? -1 : -2, 0);
+    lv_obj_set_style_text_line_space(s_msg_lbl, (len > 44) ? 2 : -4, 0);
+    ui_set_color_safe(s_msg_lbl, INK_DARK);
+    ui_label_set_text_safe(s_msg_lbl, body);
+
+    set_bottom_progress(false, bg, INK_DARK, s_rem_sec, s_total_sec);
+
+    std_chrome_set_prog_visible(false);
     lv_obj_clear_flag(s_root, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(s_root);
 }
 
 void ui_overlay_show_pomodoro(const char* label, uint32_t total_sec, uint32_t remaining_sec, bool running) {
@@ -262,110 +441,173 @@ void ui_overlay_show_pomodoro(const char* label, uint32_t total_sec, uint32_t re
     if (total_sec == 0) total_sec = 1500;
     if (remaining_sec > total_sec) remaining_sec = total_sec;
 
-    s_mode         = OVL_POMODORO;
-    s_total_sec    = total_sec;
-    s_rem_sec      = remaining_sec;
-    s_running      = running && (remaining_sec > 0);
-    s_last_tick_ms = millis();
+    s_mode          = OVL_POMODORO;
+    s_total_sec     = total_sec;
+    s_rem_sec       = remaining_sec;
+    s_running       = running && (remaining_sec > 0);
+    s_last_tick_ms  = millis();
+    s_last_clk_min  = -1;
+    s_mal_countdown = false;
 
-    show_center_mode(true);
+    const uint32_t bg  = COL_BG;
+    const uint32_t top = std_mix_rgb(COL_TEXT, bg, 72);
+    ui_set_bg_color_safe(s_root, bg);
+    show_only_pane(s_pane_pomo);
 
     const bool done = (remaining_sec == 0);
-    const uint32_t accent = done ? COL_UP : running ? COL_EMA : COL_LABEL;
-    const uint32_t pill_bg = done ? COL_UP_BG : running ? COL_WARN_BG : COL_SURFACE_HI;
-    set_card_accent(accent);
+    char lbuf[48];
+    if (done) {
+        strcpy(lbuf, "Pomodoro, koniec!");
+    } else if (!running) {
+        strcpy(lbuf, "Pomodoro, pauza");
+    } else if (!label || !label[0] || strcasecmp(label, "FOCUS") == 0) {
+        strcpy(lbuf, "Pomodoro, skupienie");
+    } else {
+        snprintf(lbuf, sizeof(lbuf), "Pomodoro, %s", label);
+    }
 
-    char bbuf[40];
-    if (label && label[0]) snprintf(bbuf, sizeof(bbuf), "POMODORO \xC2\xB7 %s", label);
-    else                   snprintf(bbuf, sizeof(bbuf), "POMODORO");
-    ui_pill_set(s_badge, bbuf, accent, pill_bg);
+    char clk[8];
+    fmt_clock_hhmm(clk, sizeof(clk), &s_last_clk_min);
+    set_top_bar(lbuf, clk, top, STD_FONT_28, 32, 22);
 
-    ui_label_set_text_safe(s_right, done ? "DONE!" : running ? "FOCUS" : "PAUSED");
-    lv_obj_align(s_right, LV_ALIGN_TOP_RIGHT, -28, 24);
+    update_pomodoro_view();
 
-    char sub[32];
-    snprintf(sub, sizeof(sub), "%lu MIN SESSION", (unsigned long)((total_sec + 30UL) / 60UL));
-    ui_label_set_text_safe(s_pomo_sub, sub);
-    lv_obj_align(s_pomo_sub, LV_ALIGN_CENTER, 0, 46);
-
-    update_pomodoro_digits();
+    std_chrome_set_prog_visible(false);
     lv_obj_clear_flag(s_root, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(s_root);
 }
 
-void ui_overlay_show_alert(const char* symbol, float change_pct, float price, uint32_t duration_sec) {
+void ui_overlay_show_alert(const char* symbol, float change_pct, float price, uint32_t duration_sec,
+                           const char* kind) {
     if (!s_root) ui_overlay_init();
     if (duration_sec == 0) duration_sec = 15;
 
-    s_mode         = OVL_ALERT;
-    s_total_sec    = duration_sec;
-    s_rem_sec      = duration_sec;
-    s_running      = true;
-    s_last_tick_ms = millis();
+    s_mode          = OVL_ALERT;
+    s_total_sec     = duration_sec;
+    s_rem_sec       = duration_sec;
+    s_running       = true;
+    s_last_tick_ms  = millis();
+    s_last_clk_min  = -1;
+    s_mal_countdown = false;
 
-    show_center_mode(false);
-    const bool up = change_pct >= 0.0f;
-    const uint32_t col = up ? COL_UP : COL_DOWN;
-    const uint32_t bg  = up ? COL_UP_BG : COL_DOWN_BG;
-    set_card_accent(col);
-    ui_pill_set(s_badge, "BIG MOVER ALERT", col, bg);
+    const bool up = !(change_pct < 0.0f);
+    const uint32_t bg  = up ? COL_UP_RAW : COL_DOWN_RAW;
+    const uint32_t top = std_mix_rgb(INK_DARK, bg, 72);
+    ui_set_bg_color_safe(s_root, bg);
+    show_only_pane(s_pane_alert);
 
-    char cbuf[16], pbuf[20], main_txt[48], sub_txt[48];
-    ui_fmt_change(cbuf, sizeof(cbuf), change_pct);
-    snprintf(main_txt, sizeof(main_txt), "%s   %s", (symbol && symbol[0]) ? symbol : "ALERT", cbuf);
-    ui_label_set_text_safe(s_msg_lbl, main_txt);
+    const char* hdr = (kind && kind[0]) ? kind : "Du\xC5\xBCy ruch";
+    char clk[8];
+    fmt_clock_hhmm(clk, sizeof(clk), &s_last_clk_min);
+    set_top_bar(hdr, clk, top, STD_FONT_28, 32, 22);
+
+    const char* sym = (symbol && symbol[0]) ? symbol : "ALERT";
+    const lv_font_t* sf = is_caps88_safe(sym) ? STD_FONT_88C :
+                          is_caps54_safe(sym) ? STD_FONT_54  : STD_FONT_36B;
+    lv_obj_set_style_text_font(s_alert_sym, sf, 0);
+    ui_label_set_text_safe(s_alert_sym, sym);
 
     if (price > 0.0f && isfinite(price)) {
-        ui_fmt_price(pbuf, sizeof(pbuf), price);
-        snprintf(sub_txt, sizeof(sub_txt), "PRICE  %s", pbuf);
+        char pbuf[24];
+        std_fmt_price(pbuf, sizeof(pbuf), price);
+        ui_label_set_text_safe(s_alert_prc, pbuf);
+        lv_obj_clear_flag(s_alert_prc, LV_OBJ_FLAG_HIDDEN);
     } else {
-        sub_txt[0] = '\0';
+        lv_obj_add_flag(s_alert_prc, LV_OBJ_FLAG_HIDDEN);
     }
-    ui_label_set_text_safe(s_sub_lbl, sub_txt);
 
-    char tb[16];
-    snprintf(tb, sizeof(tb), "%luS", (unsigned long)duration_sec);
-    ui_label_set_text_safe(s_right, tb);
-    lv_obj_align(s_right, LV_ALIGN_TOP_RIGHT, -28, 24);
+    char cbuf[20];
+    std_fmt_pct(cbuf, sizeof(cbuf), isfinite(change_pct) ? change_pct : 0.0f, 1);
+    const lv_font_t* pf = (isfinite(change_pct) && fabsf(change_pct) >= 100.0f)
+                          ? STD_FONT_108N : STD_FONT_154N;
+    lv_obj_set_style_text_font(s_alert_pct, pf, 0);
+    ui_label_set_text_safe(s_alert_pct, cbuf);
+    lv_obj_align(s_alert_pct, LV_ALIGN_RIGHT_MID, 0, 0);
 
-    update_progress(s_rem_sec, s_total_sec);
+    set_bottom_progress(false, bg, INK_DARK, 0, 0);
+
+    std_chrome_set_prog_visible(false);
     lv_obj_clear_flag(s_root, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(s_root);
 }
 
 void ui_overlay_show_macro_alert(const char* title, const char* countdown, const char* detail, uint32_t duration_sec) {
     if (!s_root) ui_overlay_init();
     if (duration_sec == 0) duration_sec = 20;
 
-    s_mode         = OVL_ALERT;
-    s_total_sec    = duration_sec;
-    s_rem_sec      = duration_sec;
-    s_running      = true;
-    s_last_tick_ms = millis();
+    s_mode          = OVL_MACRO_ALERT;
+    s_total_sec     = duration_sec;
+    s_rem_sec       = duration_sec;
+    s_running       = true;
+    s_last_tick_ms  = millis();
+    s_last_clk_min  = -1;
+    s_mal_countdown = false;
+    s_mal_sec       = 0;
 
-    show_center_mode(false);
-    set_card_accent(COL_DOWN);
-    ui_pill_set(s_badge, "MACRO DATA ALERT", COL_DOWN, COL_DOWN_BG);
+    ui_set_bg_color_safe(s_root, COL_MACRO_RED);
+    show_only_pane(s_pane_mal);
 
-    char main_txt[64];
-    snprintf(main_txt, sizeof(main_txt), "%s   %s",
-             (countdown && countdown[0]) ? countdown : "SOON",
-             (title && title[0]) ? title : "US MACRO RELEASE");
-    ui_label_set_text_safe(s_msg_lbl, main_txt);
-    ui_label_set_text_safe(s_sub_lbl, (detail && detail[0]) ? detail : "HIGH IMPACT US RELEASE");
+    char clk[8];
+    fmt_clock_hhmm(clk, sizeof(clk), &s_last_clk_min);
+    set_top_bar("Dane makro z USA", clk, 0xFFFFFF, STD_FONT_32, 40, 22);
 
-    char tb[16];
-    snprintf(tb, sizeof(tb), "%luS", (unsigned long)duration_sec);
-    ui_label_set_text_safe(s_right, tb);
-    lv_obj_align(s_right, LV_ALIGN_TOP_RIGHT, -28, 24);
+    // Parse countdown ("IN 15M", "15:00", "NOW") into MM:SS for STD_FONT_168N (digits + ':')
+    bool numeric_ok = false;
+    if (countdown && countdown[0]) {
+        int mm = 0, ss = 0;
+        if (strcasecmp(countdown, "NOW") == 0) {
+            s_mal_sec = 0;
+            numeric_ok = true;
+        } else if (sscanf(countdown, "IN %dM", &mm) == 1 || sscanf(countdown, "in %dm", &mm) == 1) {
+            s_mal_sec = (mm > 0) ? (uint32_t)mm * 60UL : 0UL;
+            s_mal_countdown = (s_mal_sec > 0);
+            numeric_ok = true;
+        } else if (sscanf(countdown, "%d:%d", &mm, &ss) == 2 && mm >= 0 && ss >= 0 && ss < 60) {
+            s_mal_sec = (uint32_t)mm * 60UL + (uint32_t)ss;
+            s_mal_countdown = (s_mal_sec > 0);
+            numeric_ok = true;
+        }
+    } else {
+        s_mal_sec = 0;
+        numeric_ok = true;
+    }
 
-    update_progress(s_rem_sec, s_total_sec);
+    if (numeric_ok) {
+        lv_obj_set_style_text_font(s_mal_cnt, STD_FONT_168N, 0);
+        lv_obj_set_style_text_letter_space(s_mal_cnt, -5, 0);
+        lv_obj_set_pos(s_mal_cnt, -2, 10);
+        update_macro_countdown_label();
+    } else {
+        lv_obj_set_style_text_font(s_mal_cnt, STD_FONT_64B, 0);
+        lv_obj_set_style_text_letter_space(s_mal_cnt, -1, 0);
+        lv_obj_set_pos(s_mal_cnt, 0, 66);
+        ui_label_set_text_safe(s_mal_cnt, countdown);
+    }
+
+    char dpl[64];
+    format_macro_detail_pl(detail, dpl, sizeof(dpl));
+    ui_label_set_text_safe(s_mal_detail, dpl);
+    lv_obj_align(s_mal_detail, LV_ALIGN_BOTTOM_RIGHT, 0, -6);
+
+    const lv_coord_t det_w = dpl[0] ? 270 : 0;
+    lv_obj_set_width(s_mal_title, (STD_SCREEN_W - 80) - det_w - (det_w ? 16 : 0));
+    ui_label_set_text_safe(s_mal_title, (title && title[0]) ? title : "Publikacja makro USA");
+    lv_obj_align(s_mal_title, LV_ALIGN_BOTTOM_LEFT, 0, -4);
+
+    set_bottom_progress(false, COL_MACRO_RED, 0xFFFFFF, 0, 0);
+
+    std_chrome_set_prog_visible(false);
     lv_obj_clear_flag(s_root, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(s_root);
 }
 
 void ui_overlay_clear() {
-    s_mode    = OVL_NONE;
-    s_running = false;
-    s_rem_sec = 0;
+    s_mode          = OVL_NONE;
+    s_running       = false;
+    s_rem_sec       = 0;
+    s_mal_countdown = false;
     if (s_root) lv_obj_add_flag(s_root, LV_OBJ_FLAG_HIDDEN);
+    restore_std_chrome_if_idle();
 }
 
 bool ui_overlay_is_active() {
@@ -377,64 +619,88 @@ uint32_t ui_overlay_remaining_sec() {
 }
 
 void ui_overlay_tick(unsigned long now_ms) {
-    if (s_mode == OVL_NONE || !s_running) return;
+    if (s_mode == OVL_NONE) return;
     if (now_ms - s_last_tick_ms < 1000UL) return;
 
     unsigned long elapsed = (now_ms - s_last_tick_ms) / 1000UL;
     s_last_tick_ms += elapsed * 1000UL;
 
+    // Keep top-right HH:MM clock fresh even while Pomodoro is paused
+    if (s_mode == OVL_POMODORO || s_mode == OVL_ALERT) {
+        update_top_clock(32, 22, false);
+    } else if (s_mode == OVL_MACRO_ALERT) {
+        update_top_clock(40, 22, false);
+    }
+
+    if (!s_running) return;
+
     if (elapsed >= s_rem_sec) s_rem_sec = 0;
     else                      s_rem_sec -= (uint32_t)elapsed;
 
     if (s_mode == OVL_POMODORO) {
-        update_pomodoro_digits();
+        update_pomodoro_view();
         if (s_rem_sec == 0) {
             s_running = false;
-            set_card_accent(COL_UP);
-            ui_pill_set(s_badge, "POMODORO \xC2\xB7 DONE", COL_UP, COL_UP_BG);
-            ui_label_set_text_safe(s_right, "DONE!");
-            lv_obj_align(s_right, LV_ALIGN_TOP_RIGHT, -28, 24);
+            ui_label_set_text_safe(s_top_left, "Pomodoro, koniec!");
+            lv_obj_align(s_top_left, LV_ALIGN_TOP_LEFT, 32, 22);
         }
-    } else {
+    } else if (s_mode == OVL_MESSAGE) {
         if (s_rem_sec == 0) {
             ui_overlay_clear();
         } else {
-            char tb[24];
-            if (s_mode == OVL_ALERT) {
-                snprintf(tb, sizeof(tb), "%luS", (unsigned long)s_rem_sec);
-            } else {
-                char mm[12];
-                fmt_mmss(mm, sizeof(mm), s_rem_sec);
-                snprintf(tb, sizeof(tb), "%s LEFT", mm);
-            }
-            ui_label_set_text_safe(s_right, tb);
-            lv_obj_align(s_right, LV_ALIGN_TOP_RIGHT, -28, 24);
-            update_progress(s_rem_sec, s_total_sec);
+            char mm[12], rbuf[28];
+            fmt_mmss(mm, sizeof(mm), s_rem_sec);
+            snprintf(rbuf, sizeof(rbuf), "jeszcze %s", mm);
+            ui_label_set_text_safe(s_top_right, rbuf);
+            lv_obj_align(s_top_right, LV_ALIGN_TOP_RIGHT, -32, 22);
+            set_bottom_progress(false, COL_ACCENT_RAW, INK_DARK, s_rem_sec, s_total_sec);
+        }
+    } else if (s_mode == OVL_MACRO_ALERT) {
+        if (s_rem_sec == 0) {
+            ui_overlay_clear();
+        } else if (s_mal_countdown) {
+            if (elapsed >= s_mal_sec) s_mal_sec = 0;
+            else                      s_mal_sec -= (uint32_t)elapsed;
+            update_macro_countdown_label();
+        }
+    } else {
+        // OVL_ALERT
+        if (s_rem_sec == 0) {
+            ui_overlay_clear();
         }
     }
 }
 
+// ---------------------------------------------------------------- Night Clock
+
 void ui_overlay_show_night(const AssetData* wl_cache, bool preview) {
+    (void)preview;
     if (!s_night_root) ui_overlay_init();
 
     const time_t now = time(NULL);
-    char hh[4] = "--", mm[4] = "--", hdr[48];
     if (now >= 1700000000) {
         struct tm t;
         localtime_r(&now, &t);
-        snprintf(hh, sizeof(hh), "%02d", t.tm_hour);
-        snprintf(mm, sizeof(mm), "%02d", t.tm_min);
-        char dbuf[16];
-        strftime(dbuf, sizeof(dbuf), "%a %d %b", &t);
-        for (char* c = dbuf; *c; c++) if (*c >= 'a' && *c <= 'z') *c = (char)(*c - 32);
-        snprintf(hdr, sizeof(hdr), "%s  \xC2\xB7  %s", preview ? "NIGHT PREVIEW" : "NIGHT", dbuf);
+        char clk[8], dpl[48];
+        snprintf(clk, sizeof(clk), "%02d:%02d", t.tm_hour, t.tm_min);
+        std_fmt_date_pl(dpl, sizeof(dpl), t);
+
+        if (lv_obj_get_style_text_font(s_night_clk, 0) != STD_FONT_168N) {
+            lv_obj_set_style_text_font(s_night_clk, STD_FONT_168N, 0);
+            lv_obj_set_style_text_letter_space(s_night_clk, -5, 0);
+            lv_obj_set_pos(s_night_clk, 44, 42);
+        }
+        ui_label_set_text_safe(s_night_clk, clk);
+        ui_label_set_text_safe(s_night_date, dpl);
     } else {
-        snprintf(hdr, sizeof(hdr), "%s", preview ? "NIGHT PREVIEW" : "NIGHT");
+        if (lv_obj_get_style_text_font(s_night_clk, 0) != STD_FONT_64B) {
+            lv_obj_set_style_text_font(s_night_clk, STD_FONT_64B, 0);
+            lv_obj_set_style_text_letter_space(s_night_clk, 0, 0);
+            lv_obj_set_pos(s_night_clk, 44, 96);
+        }
+        ui_label_set_text_safe(s_night_clk, "--:--");
+        ui_label_set_text_safe(s_night_date, "");
     }
-    ui_label_set_text_safe(s_night_hdr, hdr);
-    lv_obj_align(s_night_hdr, LV_ALIGN_TOP_MID, 0, 26);
-    ui_label_set_text_safe(s_night_hh, hh);
-    ui_label_set_text_safe(s_night_mm, mm);
 
     int slots[2] = {-1, -1};
     int n = 0;
@@ -457,16 +723,11 @@ void ui_overlay_show_night(const AssetData* wl_cache, bool preview) {
             const bool has_q = wl_cache && wl_cache[idx].valid &&
                                wl_cache[idx].price > 0.0f && isfinite(wl_cache[idx].price);
             if (has_q) {
-                char pbuf[16], cbuf[16];
-                ui_fmt_price(pbuf, sizeof(pbuf), wl_cache[idx].price);
-                const float pct = isfinite(wl_cache[idx].change_pct) ? wl_cache[idx].change_pct : 0.0f;
-                ui_fmt_change(cbuf, sizeof(cbuf), pct);
+                char pbuf[24];
+                std_fmt_price(pbuf, sizeof(pbuf), wl_cache[idx].price);
                 ui_label_set_text_safe(s_night_prc[k], pbuf);
-                ui_label_set_text_safe(s_night_pct[k], cbuf);
-                ui_set_change_color(s_night_pct[k], pct);
             } else {
-                ui_label_set_text_safe(s_night_prc[k], "--");
-                ui_label_set_text_safe(s_night_pct[k], "");
+                ui_label_set_text_safe(s_night_prc[k], STD_EMDASH);
             }
         } else {
             lv_obj_add_flag(s_night_box[k], LV_OBJ_FLAG_HIDDEN);
@@ -474,13 +735,15 @@ void ui_overlay_show_night(const AssetData* wl_cache, bool preview) {
     }
 
     s_night_active = true;
+    std_chrome_set_prog_visible(false);
     lv_obj_clear_flag(s_night_root, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_move_foreground(s_night_root);
+    if (s_mode == OVL_NONE) lv_obj_move_foreground(s_night_root);
 }
 
 void ui_overlay_clear_night() {
     s_night_active = false;
     if (s_night_root) lv_obj_add_flag(s_night_root, LV_OBJ_FLAG_HIDDEN);
+    restore_std_chrome_if_idle();
 }
 
 bool ui_overlay_night_is_active() {

@@ -189,69 +189,17 @@ static uint32_t pill_bg_for(uint32_t fg) {
 }
 
 void ui_init() {
-    lv_obj_t* top = lv_layer_top();
-
-    lv_obj_t* hdr = filled_rect(top, 0, 0, SCREEN_WIDTH, HEADER_HEIGHT, COL_BG);
-    s_hdr_root = hdr;
-    ui_hline(hdr, 0, HEADER_HEIGHT - HAIRLINE_H, SCREEN_WIDTH, COL_DIV);
-
-    // 2 px rotation progress bar overlaid on the header hairline (updated 1x/s)
-    s_hdr_prog = filled_rect(hdr, 0, HEADER_HEIGHT - HAIRLINE_H, 0, HAIRLINE_H, COL_SYMBOL);
-
-    s_hdr_clock = ui_label(hdr, "--:--", COL_TEXT, FONT_HEADER);
-    lv_obj_align(s_hdr_clock, LV_ALIGN_LEFT_MID, 16, -1);
-
-    s_hdr_date = ui_caps_label(hdr, "", COL_SYMBOL);
-    lv_obj_align(s_hdr_date, LV_ALIGN_LEFT_MID, 78, -1);
-
-    // right group: [badge pill] [title] [status pill]
-    lv_obj_t* grp = lv_obj_create(hdr);
-    strip_style(grp);
-    lv_obj_set_size(grp, SCREEN_WIDTH - 245 - 16, HEADER_HEIGHT - HAIRLINE_H);
-    lv_obj_add_flag(grp, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
-    lv_obj_set_flex_flow(grp, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(grp, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(grp, 14, 0);
-    lv_obj_align(grp, LV_ALIGN_TOP_RIGHT, -14, 0);
-
-    s_hdr_badge = ui_pill_create(grp, "", COL_LABEL, COL_SURFACE_HI, FONT_LABEL, 7, 2);
-    lv_obj_add_flag(s_hdr_badge.box, LV_OBJ_FLAG_HIDDEN);
-
-    s_hdr_title = ui_caps_label(grp, "", COL_SYMBOL);
-
-    s_hdr_live_box = lv_obj_create(grp);
-    strip_style(s_hdr_live_box);
-    lv_obj_set_size(s_hdr_live_box, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_add_flag(s_hdr_live_box, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
-    lv_obj_set_style_bg_color(s_hdr_live_box, lv_color_hex(COL_DOWN_BG), 0);
-    lv_obj_set_style_bg_opa(s_hdr_live_box, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(s_hdr_live_box, 5, 0);
-    lv_obj_set_style_pad_hor(s_hdr_live_box, 8, 0);
-    lv_obj_set_style_pad_ver(s_hdr_live_box, 2, 0);
-    lv_obj_set_flex_flow(s_hdr_live_box, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(s_hdr_live_box, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(s_hdr_live_box, 6, 0);
-    s_hdr_dot = ui_dot(s_hdr_live_box, 7, COL_DOWN);
-    s_hdr_status = ui_caps_label(s_hdr_live_box, "OFFLINE", COL_DOWN);
-    s_status_col = COL_DOWN;
-
-    // page bar: opaque black strip on lv_layer_top; indicators sit at y = 307..310 (px 9..12)
-    // so the bottom 9 px (px 0..8, start of every 10-line bounce buffer) stay pure black.
-    lv_obj_t* dc = filled_rect(top, 0, SCREEN_HEIGHT - DOTS_HEIGHT, SCREEN_WIDTH, DOTS_HEIGHT, COL_BG);
-    s_dots_root = dc;
-    lv_obj_set_flex_flow(dc, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(dc, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-    lv_obj_set_style_pad_top(dc, 1, 0);
-    lv_obj_set_style_pad_column(dc, 8, 0);
+    // All 10 Standard screens are full-bleed (no legacy header or page dots).
+    // Keep public header/dots helpers as safe no-ops; std_chrome_init() owns the
+    // bottom 5 px rotation progress bar and permanent 9 px ST7701 black guard band.
     for (int i = 0; i < SCR_COUNT; i++) {
-        s_dots[i] = filled_rect(dc, 0, 0, 6, 4, COL_FAINT);
+        s_dots[i] = NULL;
         s_titles[i][0] = '\0';
         s_badges[i][0] = '\0';
         s_badge_col[i] = COL_LABEL;
     }
-
     std_chrome_init();
-    if (DBG) Serial.println("[UI] Header+dots+std chrome init");
+    if (DBG) Serial.println("[UI] Standard full-bleed chrome init");
 }
 
 static bool s_chrome_allowed = true;

@@ -72,4 +72,31 @@ Wszystkie 9 ekranów używają pełnej szerokości `820 × 306` (`y = 0..305`) n
 9. **News (`screen_news.cpp`):**
    - 3 lub 4 wiersze (`32 px` lub `28 px`), po lewej polski czas (`4 min`, `1 h`, `teraz`) w `COL_ACCENT`, po prawej nagłówek zawijany do 2 linii (`LV_LABEL_LONG_DOT`, zwężony odstęp między liniami `text_line_space = -5/-3`, żeby 4 wiersze po 2 linie pewnie mieściły się w `306 px`).
 
+---
+
+## 4. Nakładki i zegar nocny (Etap 5)
+
+Wszystkie nakładki (`ui_overlay.cpp`) rysują się pełnoekranowo w bezpiecznym obszarze `820 × 311` (`y = 0..310`) na `lv_layer_top()`, chowając `5 px` pasek postępu rotacji na czas wyświetlenia i pozostawiając `y = 311..319` jako czysty `#000000`.
+
+1. **Zegar nocny (`clock`):**
+   - Tło `#050507` (zawsze ciemne, również w trybie jasnym). Godzina `HH:MM` w `168 px Bold` (`#C9CEDA`, zamiast `176 px 500`), polska data w `32 px SemiBold` (`#8D93A3`, zamiast `30 px 500`), przypięte symbole po prawej (`28 px` + `44 px` cena po polsku, bez `%`).
+   - Gdy zegar NTP nie jest jeszcze zsynchronizowany, wyświetla `--:--` w `64 px` (font `168 px` zawiera wyłącznie `0–9` i `:`).
+   - Zachowano fallback z firmware'u: jeśli żadna przypięta pozycja nocna nie pasuje do Watchlisty, pokazywana jest pierwsza pozycja Watchlisty.
+2. **Alert dużego ruchu i Alert cenowy (`alert`):**
+   - Pełne tło `COL_UP_RAW` / `COL_DOWN_RAW`, tekst `#0B0D10`, nagłówek `std_mix_rgb(0x0B0D10, bg, 72)` z rozróżnieniem `Duży ruch` vs `Alert cenowy` oraz zegarem `HH:MM`.
+   - Dynamiczny dobór fontu symbolu (`88 px` dla krótkich wielkich liter/cyfr `A–Z0–9.-`, spadek do `54 px` / `36 px` dla dłuższych lub nietypowych symboli jak `^VIX` / `GC=F`) oraz fontu `%` (`154 px` -> `108 px` dla zmian `≥ 100%`).
+3. **Alert makro na całym ekranie (`malert`):**
+   - Pełne tło `#D8200F`, biały tekst `#FFFFFF`. Nagłówek `Dane makro z USA` + `HH:MM`, odliczanie `MM:SS` w `168 px` (parsowane z firmware'owego `IN NM` / `NOW` i odliczane co sekundę), u dołu nazwa wydarzenia (`36 px Bold`, `LV_LABEL_LONG_DOT`) i polska prognoza (`prognoza ...` / `poprz. ...`, `28 px`).
+4. **Komunikat (`msg`):**
+   - Pełne tło `COL_ACCENT_RAW`, tekst `#0B0D10`, nagłówek `Komunikat` + `jeszcze MM:SS` lub `na stałe`.
+   - Treść używa `64 px Bold` (zamiast `74/88 px`), a dla dłuższych komunikatów (`> 44` bajtów) automatycznie zmniejsza się do `36 px Bold`, żeby zmieścić tekst bez ucięcia.
+   - Dolny pasek postępu `12 px` (`#0B0D10`) siedzi na `y = 299..310` (zamiast `y = 308..319`, nad pasem ochronnym ST7701).
+5. **Pomodoro (`pomo`):**
+   - Pełne tło `COL_BG`, nagłówek `Pomodoro, skupienie` (lub własna etykieta / `Pomodoro, pauza` / `Pomodoro, koniec!`) + `HH:MM` (zegar odświeża się także podczas pauzy).
+   - Czas `MM:SS` w `196 px SemiBold` (zamiast `206 px`, spadek do `168 px` dla `≥ 100 min`); po zakończeniu kolor zmienia się na `COL_UP`.
+   - Dolny pasek postępu `12 px` (tor `COL_LINE`, wypełnienie `COL_ACCENT` / `COL_UP`, rosnące wraz z upływem sesji) siedzi na `y = 299..310`.
+6. **Usunięcie starego nagłówka i kropek (`ui_common.cpp`):**
+   - Ponieważ wszystkie 10 ekranów stylu Standard są pełnoekranowe, `ui_init()` nie tworzy już ukrytych obiektów starego paska nagłówka i kropek, a aliasy `FONT_*` wskazują na Inter Tight — dzięki temu linker usunął wszystkie 9 starych fontów Montserrat z Flash.
+
+
 

@@ -8,17 +8,6 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-// Legacy Montserrat fonts (kept until Stages 4-5 finish migrating all screens)
-extern const lv_font_t font_semi_14;
-extern const lv_font_t font_med_16;
-extern const lv_font_t font_med_18;
-extern const lv_font_t font_med_22;
-extern const lv_font_t font_med_26;
-extern const lv_font_t font_reg_22;
-extern const lv_font_t font_reg_28;
-extern const lv_font_t font_light_44;
-extern const lv_font_t font_light_64;
-
 // Standard Redesign Inter Tight fonts (4-bpp RLE compressed, tabular 0-9, Polish diacritics on *_pl)
 extern const lv_font_t it_sb_20_num;   // 20 px SB  digits + $%+,-.−—
 extern const lv_font_t it_sb_24_pl;    // 24 px SB  ASCII + PL + ·—−
@@ -39,9 +28,10 @@ extern const lv_font_t it_sb_196_num;  // 196 px SB 0-9 :             (Pomodoro)
 }
 #endif
 
-#define FONT_LABEL   (&font_semi_14)
-#define FONT_HEADER  (&font_med_16)
-#define FONT_VALUE   (&font_med_18)
+// Legacy role aliases mapped to Inter Tight so legacy Montserrat font_*.c are garbage-collected
+#define FONT_LABEL   (&it_sb_24_pl)
+#define FONT_HEADER  (&it_sb_24_pl)
+#define FONT_VALUE   (&it_sb_24_pl)
 #define LABEL_LETTER_SPACE 1
 
 // Inter Tight Standard roles
