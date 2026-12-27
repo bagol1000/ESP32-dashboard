@@ -149,38 +149,7 @@ void sparkline_set_data(lv_obj_t* cv, const CandleSeries* s, int trend_dir) {
             return y;
         };
 
-        // Optional subtle 2 px horizontal grid lines on tall tiles (1x1 hero / 2x1).
-        if (h >= 110) {
-            const lv_color_t col_grid = lv_color_hex(COL_GRID);
-            const int gys[2] = {
-                y_top + (y_bot - y_top) / 3,
-                y_top + (2 * (y_bot - y_top)) / 3
-            };
-            for (int gi = 0; gi < 2; gi++) {
-                int gy = gys[gi];
-                if (gy >= 0 && gy + 1 < h) {
-                    for (int x = 0; x < w; x++) {
-                        px[gy * w + x]       = col_grid;
-                        px[(gy + 1) * w + x] = col_grid;
-                    }
-                }
-            }
-        }
-
-        // 2 px dashed reference line at the first visible candle's open (ST7701 safe).
-        {
-            int by = p_to_y(s->k[start].o);
-            if (by < 0) by = 0;
-            if (by > h - 2) by = h - 2;
-            const lv_color_t col_div = lv_color_hex(COL_DIV);
-            for (int x = 0; x < w; x++) {
-                if ((x % 11) < 6) {
-                    px[by * w + x]       = col_div;
-                    px[(by + 1) * w + x] = col_div;
-                }
-            }
-        }
-
+        // Clean mini-candles matching Lcd.dc.html (no gridlines, no dashed baseline, 2 px wicks).
         const lv_color_t col_up = lv_color_hex(COL_UP);
         const lv_color_t col_dn = lv_color_hex(COL_DOWN);
 
@@ -205,12 +174,15 @@ void sparkline_set_data(lv_obj_t* cv, const CandleSeries* s, int trend_dir) {
                 else if (bt > y_top) bt--;
             }
 
-            // 1 px vertical wick (vertical 1 px strokes do not shimmer on ST7701).
-            if (cx >= 0 && cx < w) {
-                const int wy0 = (yh < yl) ? yh : yl;
-                const int wy1 = (yh > yl) ? yh : yl;
-                for (int yy = wy0; yy <= wy1; yy++) {
-                    if (yy >= 0 && yy < h) px[yy * w + cx] = col;
+            // 2 px vertical wick matching Lcd.dc.html stroke-width=2.
+            const int wx0 = (cx > 0) ? cx : 0;
+            const int wx1 = (cx + 1 < w) ? (cx + 1) : (w - 1);
+            const int wy0 = (yh < yl) ? yh : yl;
+            const int wy1 = (yh > yl) ? yh : yl;
+            for (int yy = wy0; yy <= wy1; yy++) {
+                if (yy >= 0 && yy < h) {
+                    px[yy * w + wx0] = col;
+                    px[yy * w + wx1] = col;
                 }
             }
 
@@ -238,11 +210,11 @@ void sparkline_set_data(lv_obj_t* cv, const CandleSeries* s, int trend_dir) {
     const bool flat = (hi - lo) <= 1e-9f;
     const float span = flat ? 1.0f : (hi - lo);
 
-    // Margins keep the 2 px line and 5x5 end dot inside the canvas without clipping.
+    // Margins keep the 3 px stroke cleanly inside the canvas without clipping.
     const lv_coord_t x_left  = 2;
-    const lv_coord_t x_right = w - 4;
+    const lv_coord_t x_right = w - 3;
     const lv_coord_t y_top   = 4;
-    const lv_coord_t y_bot   = h - 5;
+    const lv_coord_t y_bot   = h - 4;
     const lv_coord_t y_mid   = (y_top + y_bot) / 2;
 
     static lv_point_t pts[CANDLE_MAX];
@@ -260,98 +232,14 @@ void sparkline_set_data(lv_obj_t* cv, const CandleSeries* s, int trend_dir) {
     else if (trend_dir < 0) trend_hex = COL_DOWN;
     else                    trend_hex = (s->k[n - 1].c >= s->k[0].c) ? COL_UP : COL_DOWN;
 
-    const lv_color_t col_trend = lv_color_hex(trend_hex);
-    lv_color_t* px = (st && st->buf) ? (lv_color_t*)st->buf : (lv_color_t*)img->data;
-
-    // 1) Vertical gradient area fill under the curve (~32% intensity at curve decaying to 0% at bottom).
-    // Precompute a 65-entry opaque RGB565 lookup table in integer math (no LVGL alpha blending).
-    const int tr = (int)((trend_hex >> 16) & 0xFF);
-    const int tg = (int)((trend_hex >>  8) & 0xFF);
-    const int tb = (int)( trend_hex        & 0xFF);
-    const int br = (int)((bg_hex >> 16) & 0xFF);
-    const int bg = (int)((bg_hex >>  8) & 0xFF);
-    const int bb = (int)( bg_hex        & 0xFF);
-
-    lv_color_t grad_lut[65];
-    for (int k = 0; k <= 64; k++) {
-        const int a = (k * 82) / 64;   // 0..82 out of 256 (~32% peak)
-        const uint8_t r = (uint8_t)(br + ((tr - br) * a) / 256);
-        const uint8_t g = (uint8_t)(bg + ((tg - bg) * a) / 256);
-        const uint8_t b = (uint8_t)(bb + ((tb - bb) * a) / 256);
-        grad_lut[k] = lv_color_make(r, g, b);
-    }
-
-    int seg = 0;
-    const int x_start = pts[0].x;
-    const int x_end   = pts[n - 1].x;
-    for (int x = x_start; x <= x_end; x++) {
-        while (seg < n - 2 && pts[seg + 1].x < x) seg++;
-        const int x0 = pts[seg].x;
-        const int y0 = pts[seg].y;
-        const int x1 = pts[seg + 1].x;
-        const int y1 = pts[seg + 1].y;
-        int cy;
-        if (x1 > x0) {
-            const int dx  = x1 - x0;
-            const int num = (y1 - y0) * (x - x0);
-            cy = y0 + (num >= 0 ? (num + dx / 2) / dx : (num - dx / 2) / dx);
-        } else {
-            cy = (y0 < y1) ? y0 : y1;
-        }
-        if (cy < 0) cy = 0;
-        if (cy >= h) cy = h - 1;
-
-        const int span_y = (h - 1) - cy;
-        if (span_y > 0) {
-            for (int yy = cy; yy < h; yy++) {
-                const int idx = ((h - 1 - yy) * 64) / span_y;
-                px[yy * w + x] = grad_lut[idx];
-            }
-        } else {
-            px[cy * w + x] = grad_lut[64];
-        }
-    }
-
-    // 2) 2 px dashed baseline at the first close's y (6 px dash / 5 px gap).
-    {
-        int by = pts[0].y;
-        if (by < 0) by = 0;
-        if (by > h - 2) by = h - 2;
-        const lv_color_t col_div = lv_color_hex(COL_DIV);
-        for (int x = 0; x < w; x++) {
-            if ((x % 11) < 6) {
-                px[by * w + x]       = col_div;
-                px[(by + 1) * w + x] = col_div;
-            }
-        }
-    }
-
-    // 3) 2 px trend line.
+    // Clean 3 px solid sparkline matching Lcd.dc.html (no gradient area fill, no dashed baseline, no end dot).
     lv_draw_line_dsc_t d;
     lv_draw_line_dsc_init(&d);
-    d.color = col_trend;
-    d.width = 2;
+    d.color = lv_color_hex(trend_hex);
+    d.width = 3;
     d.round_start = 1;
     d.round_end = 1;
     lv_canvas_draw_line(cv, pts, n, &d);
-
-    // 4) Crisp 5x5 end dot (colored rounded ring + pure white 3x3 core) centered on last point.
-    {
-        const int ex = pts[n - 1].x;
-        const int ey = pts[n - 1].y;
-        const lv_color_t col_core = lv_color_hex(0xFFFFFF);
-        for (int dy = -2; dy <= 2; dy++) {
-            const int yy = ey + dy;
-            if (yy < 0 || yy >= h) continue;
-            for (int dx = -2; dx <= 2; dx++) {
-                if ((dx == -2 || dx == 2) && (dy == -2 || dy == 2)) continue;   // rounded corners
-                const int xx = ex + dx;
-                if (xx < 0 || xx >= w) continue;
-                const bool core = (dx >= -1 && dx <= 1 && dy >= -1 && dy <= 1);
-                px[yy * w + xx] = core ? col_core : col_trend;
-            }
-        }
-    }
 
     lv_obj_invalidate(cv);
 }

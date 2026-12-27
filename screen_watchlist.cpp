@@ -4,26 +4,24 @@
 #include <cstring>
 #include "screen_watchlist.h"
 #include "ui_common.h"
-#include "market_hours.h"
+#include "ui_std.h"
 #include "widget_sparkline.h"
 
-// Adaptive watchlist grid (2x1, 2x2, 3x2, or 4x2 based on g_ui_cfg.wl_count).
-// Each tile shows: market dot + symbol (+ currency on wider layouts) + tinted % pill,
-// big price with dimmed cents + subtle price-change flash, and a gradient sparkline.
-static const lv_coord_t    DOT      = 8;
+// Redesigned Standard Watchlist (finboard-handoff/prototyp/Lcd.dc.html):
+// Full-bleed 820 x 306 canvas (above the 5 px bottom progress bar & 9 px pure-black ST7701 guard band).
+// Supports all 5 densities (1x1 Hero, 2x1, 2x2, 3x2, 4x2), grid & cards styles,
+// sparkline & mini-candles chart types, and Dark/Light themes — zero object recreation on price updates.
 static const unsigned long FLASH_MS = 900;
 
 struct Tile {
     lv_obj_t*     box;
-    lv_obj_t*     accent;       // 2 px top accent bar shown in cards style
-    lv_obj_t*     dot;          // market state: open / pre+after / closed
+    lv_obj_t*     accent;       // 7 px top accent bar shown in cards style
     lv_obj_t*     symbol;
-    lv_obj_t*     ccy;          // muted currency label shown on cols <= 3
-    UiPill        change;       // pre-mixed tinted % change pill
-    UiPrice       price;
-    lv_obj_t*     spark;
-    lv_coord_t    pad;          // active horizontal padding
-    lv_coord_t    pill_y;       // active top offset for the % change pill
+    lv_obj_t*     change;       // clean right-aligned colored % (no pill box)
+    lv_obj_t*     price;        // bold tabular Polish-formatted price
+    lv_obj_t*     spark;        // PSRAM lv_canvas (3 px line or mini-candles)
+    lv_coord_t    pad_x;
+    lv_coord_t    top_y;
     int           last_dir;     // +1 / -1 / 0 from latest quote
     bool          has_quote;
     float         last_price;
@@ -31,70 +29,47 @@ struct Tile {
     bool          flashing;
 };
 
+static lv_obj_t* s_cont = NULL;
 static Tile      s_tiles[WL_MAX];
-static lv_obj_t* s_vlines[3] = {NULL, NULL, NULL};
-static lv_obj_t* s_hline     = NULL;
-
-// Same odd-x bounce-buffer nudge rule as ui_vline() in ui_common.cpp.
-static lv_coord_t nudge_vline_x(lv_coord_t x) {
-    if (x % 2 == 0) x += 1;
-    if (x % 10 == 9) x += 2;
-    return x;
-}
 
 lv_obj_t* screen_watchlist_create() {
-    lv_obj_t* scr;
-    lv_obj_t* cont = ui_screen_create(&scr);
+    lv_obj_t* scr = NULL;
+    lv_obj_t* safe = std_screen_create(&scr, COL_BG);
+    std_screen_mark_fullbleed(SCR_WATCHLIST, true);
+
+    s_cont = std_box(safe, 0, 0, STD_SCREEN_W, STD_CONTENT_H, COL_LINE, 0);
     memset(s_tiles, 0, sizeof(s_tiles));
 
-    const lv_coord_t init_w = SCREEN_WIDTH / 4;   // 205
-    const lv_coord_t init_h = CONTENT_H / 2;      // 138
+    const lv_coord_t init_w = 270;
+    const lv_coord_t init_h = 150;
 
     for (int i = 0; i < WL_MAX; i++) {
         Tile& t = s_tiles[i];
-        t.box = ui_panel(cont, (i % 4) * init_w, (i / 4) * init_h, init_w, init_h);
+        t.box = std_box(s_cont, 0, 0, init_w, init_h, COL_BG, 0);
 
-        t.accent = ui_panel(t.box, 0, 0, init_w, HAIRLINE_H);
-        lv_obj_set_style_bg_color(t.accent, lv_color_hex(COL_BORDER), 0);
-        lv_obj_set_style_bg_opa(t.accent, LV_OPA_COVER, 0);
+        t.accent = std_box(t.box, 0, 0, init_w, 7, COL_LINE, 0);
         lv_obj_add_flag(t.accent, LV_OBJ_FLAG_HIDDEN);
 
-        t.dot = ui_dot(t.box, DOT, COL_FAINT);
-        lv_obj_set_pos(t.dot, 12, 15);
-
-        t.symbol = ui_caps_label(t.box, "", COL_SYMBOL);
-        lv_obj_set_pos(t.symbol, 12 + DOT + 6, 11);
-
-        t.ccy = ui_caps_label(t.box, "", COL_DIM);
-        lv_obj_add_flag(t.ccy, LV_OBJ_FLAG_HIDDEN);
-
-        t.change = ui_pill_create(t.box, "--", COL_DIM, COL_SURFACE_HI, &font_med_16, 6, 2);
-        lv_obj_align(t.change.box, LV_ALIGN_TOP_RIGHT, -12, 8);
-
-        t.price = ui_price_create(t.box, &font_reg_28, &font_med_16, 12, 34);
-
-        t.spark = sparkline_create(t.box, init_w - 24, 56);
-        lv_obj_set_pos(t.spark, 12, 72);
+        t.symbol = std_label(t.box, "", COL_TEXT, STD_FONT_28);
+        t.change = std_label(t.box, STD_EMDASH, COL_MUTE, STD_FONT_28);
+        t.price  = std_label(t.box, STD_EMDASH, COL_TEXT, STD_FONT_44N);
+        t.spark  = sparkline_create(t.box, init_w - 36, 48);
     }
-
-    // Hairline grid between tiles (repositioned / hidden in screen_watchlist_apply_config).
-    for (int c = 0; c < 3; c++) {
-        s_vlines[c] = ui_vline(cont, (c + 1) * init_w, 0, CONTENT_H, COL_DIV);
-    }
-    s_hline = ui_hline(cont, 0, init_h - HAIRLINE_H / 2, SCREEN_WIDTH, COL_DIV);
 
     screen_watchlist_apply_config();
-    if (DBG) Serial.println("[ScrWL] Created");
+    if (DBG) Serial.println("[ScrWL] Created (Standard Lcd.dc.html)");
     return scr;
 }
 
 void screen_watchlist_apply_config() {
+    if (!s_cont) return;
+
     int cnt = (int)g_ui_cfg.wl_count;
     if (cnt < 0) cnt = 0;
     if (cnt > WL_MAX) cnt = WL_MAX;
 
-    const int dens = (int)g_ui_cfg.wl_density;   // 0 = auto, or 1/2/4/6/8
-    const int vis  = (dens > 0 && dens < cnt) ? dens : cnt;
+    const int dens   = (int)g_ui_cfg.wl_density;   // 0 = auto, or 1/2/4/6/8
+    const int vis    = (dens > 0 && dens < cnt) ? dens : cnt;
     const bool cards = (g_ui_cfg.wl_style == WL_STYLE_CARDS);
 
     int cols, rows;
@@ -104,29 +79,65 @@ void screen_watchlist_apply_config() {
     else if (dens == 6 || (dens == 0 && cnt <= 6)) { cols = 3; rows = 2; }
     else                                           { cols = 4; rows = 2; }
 
-    const bool hero = (cols == 1 && rows == 1);
-    const lv_coord_t outer_x = cards ? 8 : 0;
-    const lv_coord_t outer_y = cards ? 6 : 0;
-    const lv_coord_t gap_x   = cards ? 8 : 0;
-    const lv_coord_t gap_y   = cards ? 8 : 0;
+    // Outer canvas fill forms the 2 px gridlines in grid mode, or subtle backdrop in cards mode
+    ui_set_bg_color_safe(s_cont, cards ? COL_GRID_BG : COL_LINE);
 
-    const lv_coord_t avail_w = SCREEN_WIDTH - 2 * outer_x - (cols - 1) * gap_x;
-    const lv_coord_t avail_h = CONTENT_H    - 2 * outer_y - (rows - 1) * gap_y;
+    const lv_coord_t pad_outer = cards ? 10 : HAIRLINE_H;
+    const lv_coord_t gap       = cards ? 10 : HAIRLINE_H;
+
+    const lv_coord_t avail_w = STD_SCREEN_W  - 2 * pad_outer - (cols - 1) * gap;
+    const lv_coord_t avail_h = STD_CONTENT_H - 2 * pad_outer - (rows - 1) * gap;
     const lv_coord_t base_w  = avail_w / cols;
-    const lv_coord_t tile_h  = avail_h / rows;
+    const lv_coord_t base_h  = avail_h / rows;
 
-    const lv_coord_t pad     = hero ? 24 : (cols == 4) ? 12 : (cols == 3) ? 14 : 18;
-    const lv_coord_t pill_y  = hero ? 16 : (rows == 1) ? 12 : 8;
-    const lv_coord_t sym_y   = hero ? 19 : (rows == 1) ? 15 : 11;
-    const lv_coord_t dot_y   = sym_y + 4;
-    const lv_coord_t price_y = hero ? 50 : (rows == 1) ? 44 : 34;
-    const lv_coord_t spark_y = hero ? 106 : (rows == 1) ? 84 : 72;
-    const lv_coord_t spark_h = tile_h - spark_y - (hero ? 14 : (rows == 1) ? 12 : 10);
+    // Typography and spacing per density matching Lcd.dc.html
+    const lv_font_t* f_sym;
+    const lv_font_t* f_price;
+    lv_coord_t pad_x, top_y, sym_step, price_step, pad_bot;
 
-    const lv_font_t* f_big   = hero ? &font_light_44 : &font_reg_28;
-    const lv_font_t* f_small = hero ? &font_reg_22   : &font_med_16;
-    const lv_font_t* f_sym   = hero ? &font_med_18   : FONT_LABEL;
-    const uint32_t   spark_bg = cards ? COL_SURFACE : COL_BG;
+    if (cols == 1 && rows == 1) {          // 1x1 Hero
+        f_sym      = STD_FONT_54;
+        f_price    = STD_FONT_108N;
+        pad_x      = 24;
+        top_y      = cards ? 22 : 14;
+        sym_step   = 56;
+        price_step = 110;
+        pad_bot    = 12;
+    } else if (cols == 2 && rows == 1) {   // 2x1
+        f_sym      = STD_FONT_36B;
+        f_price    = STD_FONT_84N;
+        pad_x      = 20;
+        top_y      = cards ? 20 : 14;
+        sym_step   = 42;
+        price_step = 88;
+        pad_bot    = 12;
+    } else if (cols == 2 && rows == 2) {   // 2x2
+        f_sym      = STD_FONT_32;
+        f_price    = STD_FONT_44N;
+        pad_x      = 18;
+        top_y      = cards ? 15 : 10;
+        sym_step   = 34;
+        price_step = 48;
+        pad_bot    = 8;
+    } else if (cols == 3 && rows == 2) {   // 3x2 (reference screen)
+        f_sym      = STD_FONT_28;
+        f_price    = STD_FONT_44N;
+        pad_x      = cards ? 16 : 18;
+        top_y      = cards ? 15 : 10;
+        sym_step   = 30;
+        price_step = 47;
+        pad_bot    = 8;
+    } else {                               // 4x2
+        f_sym      = STD_FONT_24;
+        f_price    = STD_FONT_36N;
+        pad_x      = 12;
+        top_y      = cards ? 14 : 10;
+        sym_step   = 26;
+        price_step = 39;
+        pad_bot    = 7;
+    }
+
+    const uint32_t tile_bg = cards ? COL_CARD_BG : COL_BG;
 
     for (int i = 0; i < WL_MAX; i++) {
         Tile& t = s_tiles[i];
@@ -137,7 +148,7 @@ void screen_watchlist_apply_config() {
         t.last_price     = 0.0f;
         t.flash_until_ms = 0;
         t.flashing       = false;
-        ui_set_color_safe(t.price.whole, COL_TEXT);
+        ui_set_color_safe(t.price, COL_TEXT);
 
         if (i >= vis) {
             lv_obj_add_flag(t.box, LV_OBJ_FLAG_HIDDEN);
@@ -146,90 +157,57 @@ void screen_watchlist_apply_config() {
 
         const int col = i % cols;
         const int row = i / cols;
-        const lv_coord_t x = outer_x + col * (base_w + gap_x);
-        const lv_coord_t y = outer_y + row * (tile_h + gap_y);
-        const lv_coord_t w = (col == cols - 1) ? (SCREEN_WIDTH - outer_x - x) : base_w;
-        const lv_coord_t h = (row == rows - 1) ? (CONTENT_H - outer_y - y) : tile_h;
+        const lv_coord_t x = pad_outer + col * (base_w + gap);
+        const lv_coord_t y = pad_outer + row * (base_h + gap);
+        const lv_coord_t w = (col == cols - 1) ? (STD_SCREEN_W  - pad_outer - x) : base_w;
+        const lv_coord_t h = (row == rows - 1) ? (STD_CONTENT_H - pad_outer - y) : base_h;
 
-        t.pad    = pad;
-        t.pill_y = pill_y;
+        t.pad_x = pad_x;
+        t.top_y = top_y;
 
         lv_obj_set_pos(t.box, x, y);
         lv_obj_set_size(t.box, w, h);
-        if (cards) {
-            lv_obj_set_style_bg_color(t.box, lv_color_hex(COL_SURFACE), 0);
-            lv_obj_set_style_bg_opa(t.box, LV_OPA_COVER, 0);
-            lv_obj_set_style_radius(t.box, 8, 0);
-            lv_obj_set_style_clip_corner(t.box, true, 0);
-            if (t.accent) {
-                lv_obj_set_pos(t.accent, 0, 0);
-                lv_obj_set_size(t.accent, w, HAIRLINE_H);
-                ui_set_bg_color_safe(t.accent, COL_BORDER);
-                lv_obj_clear_flag(t.accent, LV_OBJ_FLAG_HIDDEN);
-            }
-        } else {
-            lv_obj_set_style_bg_opa(t.box, LV_OPA_TRANSP, 0);
-            lv_obj_set_style_radius(t.box, 0, 0);
-            lv_obj_set_style_clip_corner(t.box, false, 0);
-            if (t.accent) lv_obj_add_flag(t.accent, LV_OBJ_FLAG_HIDDEN);
-        }
+        ui_set_bg_color_safe(t.box, tile_bg);
+        lv_obj_set_style_radius(t.box, cards ? 14 : 0, 0);
+        lv_obj_set_style_clip_corner(t.box, cards, 0);
         lv_obj_clear_flag(t.box, LV_OBJ_FLAG_HIDDEN);
 
-        lv_obj_set_pos(t.dot, pad, dot_y);
+        if (t.accent) {
+            if (cards) {
+                lv_obj_set_pos(t.accent, 0, 0);
+                lv_obj_set_size(t.accent, w, 7);
+                ui_set_bg_color_safe(t.accent, COL_LINE);
+                lv_obj_clear_flag(t.accent, LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_add_flag(t.accent, LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+
         lv_obj_set_style_text_font(t.symbol, f_sym, 0);
-        lv_obj_set_pos(t.symbol, pad + DOT + 6, sym_y);
+        lv_obj_set_pos(t.symbol, pad_x, top_y);
+        ui_set_color_safe(t.symbol, COL_TEXT);
         ui_label_set_text_safe(t.symbol, g_ui_cfg.wl[i].symbol);
 
-        if (cols <= 3) {
-            ui_label_set_text_safe(t.ccy, market_currency((Market)g_ui_cfg.wl[i].market));
-            lv_obj_clear_flag(t.ccy, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_update_layout(t.symbol);
-            lv_obj_align_to(t.ccy, t.symbol, LV_ALIGN_OUT_RIGHT_MID, 8, 0);
-        } else {
-            lv_obj_add_flag(t.ccy, LV_OBJ_FLAG_HIDDEN);
-        }
+        lv_obj_set_style_text_font(t.change, f_sym, 0);
+        ui_label_set_text_safe(t.change, STD_EMDASH);
+        ui_set_color_safe(t.change, COL_MUTE);
+        lv_obj_align(t.change, LV_ALIGN_TOP_RIGHT, -pad_x, top_y);
 
-        ui_pill_set(t.change, "--", COL_DIM, COL_SURFACE_HI);
-        lv_obj_align(t.change.box, LV_ALIGN_TOP_RIGHT, -pad, pill_y);
+        const lv_coord_t price_y = top_y + sym_step;
+        lv_obj_set_style_text_font(t.price, f_price, 0);
+        lv_obj_set_pos(t.price, pad_x, price_y);
+        ui_label_set_text_safe(t.price, STD_EMDASH);
 
-        lv_obj_set_style_text_font(t.price.whole, f_big, 0);
-        lv_obj_set_style_text_font(t.price.cents, f_small, 0);
-        lv_obj_set_pos(t.price.whole, pad, price_y);
-        ui_price_set(t.price, 0.0f);
-        if (f_big && f_small) {
-            lv_coord_t dy = -(f_big->base_line - f_small->base_line);
-            lv_obj_align_to(t.price.cents, t.price.whole, LV_ALIGN_OUT_RIGHT_BOTTOM, 1, dy);
-        }
+        const lv_coord_t spark_y = price_y + price_step;
+        const lv_coord_t spark_w = w - 2 * pad_x;
+        lv_coord_t spark_h = h - spark_y - pad_bot;
+        if (spark_h < 18) spark_h = 18;
 
-        const lv_coord_t spark_w = w - 2 * pad;
-        const lv_coord_t sh = h - spark_y - (hero ? 14 : (rows == 1) ? 12 : 10);
-        lv_obj_set_pos(t.spark, pad, spark_y);
-        sparkline_set_bg(t.spark, spark_bg);
+        lv_obj_set_pos(t.spark, pad_x, spark_y);
+        sparkline_set_bg(t.spark, tile_bg);
         sparkline_set_chart_type(t.spark, g_ui_cfg.wl_chart_type);
-        sparkline_resize(t.spark, spark_w, sh > 10 ? sh : spark_h);
+        sparkline_resize(t.spark, spark_w, spark_h);
     }
-
-    const int vcount = (cards || vis <= 1) ? 0 : (cols - 1);
-    for (int c = 0; c < 3; c++) {
-        if (!s_vlines[c]) continue;
-        if (c < vcount) {
-            lv_obj_set_pos(s_vlines[c], nudge_vline_x((c + 1) * base_w), 0);
-            lv_obj_clear_flag(s_vlines[c], LV_OBJ_FLAG_HIDDEN);
-        } else {
-            lv_obj_add_flag(s_vlines[c], LV_OBJ_FLAG_HIDDEN);
-        }
-    }
-
-    if (s_hline) {
-        if (!cards && rows > 1) {
-            lv_obj_set_pos(s_hline, 0, tile_h - HAIRLINE_H / 2);
-            lv_obj_clear_flag(s_hline, LV_OBJ_FLAG_HIDDEN);
-        } else {
-            lv_obj_add_flag(s_hline, LV_OBJ_FLAG_HIDDEN);
-        }
-    }
-
-    screen_watchlist_update_markets(time(NULL));
 }
 
 void screen_watchlist_update(int idx, float price, float change_pct) {
@@ -237,36 +215,39 @@ void screen_watchlist_update(int idx, float price, float change_pct) {
     Tile& t = s_tiles[idx];
     if (!t.box) return;
 
-    ui_price_set(t.price, price);
+    char pbuf[24];
+    std_fmt_price(pbuf, sizeof(pbuf), price);
+    ui_label_set_text_safe(t.price, pbuf);
 
     if (price > 0.0f && isfinite(price)) {
         if (t.last_price > 0.0f && fabsf(price - t.last_price) > 1e-7f) {
             const uint32_t flash_col = (price > t.last_price) ? COL_UP : COL_DOWN;
-            ui_set_color_safe(t.price.whole, flash_col);
+            ui_set_color_safe(t.price, flash_col);
             t.flash_until_ms = millis() + FLASH_MS;
             t.flashing = true;
         }
         t.last_price = price;
 
         const float pct = isfinite(change_pct) ? change_pct : 0.0f;
-        char cb[12];
-        ui_fmt_change(cb, sizeof(cb), pct);
-        const uint32_t fg = (pct > 0.0f) ? COL_UP : (pct < 0.0f) ? COL_DOWN : COL_LABEL;
-        const uint32_t bg = ui_change_bg_color(pct);
-        ui_pill_set(t.change, cb, fg, bg);
-        lv_obj_align(t.change.box, LV_ALIGN_TOP_RIGHT, -t.pad, t.pill_y);
-        if (t.accent) ui_set_bg_color_safe(t.accent, (pct > 0.0f) ? COL_UP : (pct < 0.0f) ? COL_DOWN : COL_BORDER);
+        char cb[16];
+        std_fmt_pct(cb, sizeof(cb), pct, 2);
+        const uint32_t col = std_change_color(pct);
+        ui_label_set_text_safe(t.change, cb);
+        ui_set_color_safe(t.change, col);
+        lv_obj_align(t.change, LV_ALIGN_TOP_RIGHT, -t.pad_x, t.top_y);
+        if (t.accent) ui_set_bg_color_safe(t.accent, (pct > 0.0f) ? COL_UP : (pct < 0.0f) ? COL_DOWN : COL_LINE);
 
         t.has_quote = true;
         t.last_dir  = (pct > 0.0f) ? 1 : (pct < 0.0f) ? -1 : 0;
     } else {
-        ui_pill_set(t.change, "--", COL_DIM, COL_SURFACE_HI);
-        lv_obj_align(t.change.box, LV_ALIGN_TOP_RIGHT, -t.pad, t.pill_y);
-        if (t.accent) ui_set_bg_color_safe(t.accent, COL_BORDER);
+        ui_label_set_text_safe(t.change, STD_EMDASH);
+        ui_set_color_safe(t.change, COL_MUTE);
+        lv_obj_align(t.change, LV_ALIGN_TOP_RIGHT, -t.pad_x, t.top_y);
+        if (t.accent) ui_set_bg_color_safe(t.accent, COL_LINE);
         t.has_quote = false;
         t.last_dir  = 0;
         t.flashing  = false;
-        ui_set_color_safe(t.price.whole, COL_TEXT);
+        ui_set_color_safe(t.price, COL_TEXT);
     }
 }
 
@@ -278,13 +259,8 @@ void screen_watchlist_update_series(int idx, const CandleSeries& s) {
 }
 
 void screen_watchlist_update_markets(time_t now) {
-    const int cnt = (g_ui_cfg.wl_count <= WL_MAX) ? (int)g_ui_cfg.wl_count : WL_MAX;
-    for (int i = 0; i < cnt; i++) {
-        if (!s_tiles[i].dot) continue;
-        const MarketSession ses = market_session((Market)g_ui_cfg.wl[i].market, now);
-        const uint32_t hex = (ses == SES_OPEN) ? COL_UP : (ses == SES_CLOSED) ? COL_FAINT : COL_YELLOW;
-        ui_set_bg_color_safe(s_tiles[i].dot, hex);
-    }
+    // New Lcd.dc.html Standard Watchlist has no per-tile market dots; kept as no-op for API parity.
+    (void)now;
 }
 
 void screen_watchlist_tick(unsigned long now_ms) {
@@ -294,7 +270,7 @@ void screen_watchlist_tick(unsigned long now_ms) {
         if (!t.flashing) continue;
         if ((long)(now_ms - t.flash_until_ms) >= 0) {
             t.flashing = false;
-            ui_set_color_safe(t.price.whole, COL_TEXT);
+            ui_set_color_safe(t.price, COL_TEXT);
         }
     }
 }

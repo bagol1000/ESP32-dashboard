@@ -19,3 +19,19 @@ Ten dokument rejestruje każde świadome odstępstwo firmware'u stylu **Standard
 4. **Kolory motywów i trybu jasnego:**
    - Wbudowane 3 motywy (`neon`, `classic`, `colorblind`) używają dokładnych kolorów z `Lcd.dc.html` / `Aplikacja.dc.html` (`PALS`), a tryb jasny ich dokładnych odpowiedników po przyciemnieniu w OKLab (`62%` ku czerni).
    - Dla motywu `custom` w trybie jasnym kolory są przyciemniane proporcjonalnie w `app_config_init()`, a dla Heatmapy dostępna jest pełna funkcja `std_oklab_mix()`.
+
+---
+
+## 2. Watchlist (Etap 3)
+
+1. **Wysokość obszaru kafelków `306 px` (zamiast `320 px`):**
+   - Kafelki kończą się na `y = 305`, pod nimi leży `5 px` pasek postępu (`y = 306..310`) i `9 px` czarny pas ochronny ST7701 (`y = 311..319`).
+2. **Skonsolidowane rozmiary fontów:**
+   - `3×2`: symbol/`%` `28 px` (zamiast `27 px`), cena `44 px` (zamiast `42 px`);
+   - `2×2`: symbol/`%` `32 px` (zamiast `30 px`), cena `44 px` (zamiast `48 px`);
+   - `4×2`: symbol/`%` `24 px` (zamiast `23 px`), cena `36 px` (zamiast `35 px`);
+   - `2×1`: symbol/`%` `36 px` Bold (zamiast `38 px`), cena `84 px`;
+   - `1×1` Hero: symbol/`%` `54 px`, cena `108 px` (zamiast `124 px`).
+3. **Błysk ceny (zachowana funkcja firmware):** przy zmianie ceny na żywo liczba ceny podświetla się na `900 ms` w kolorze `up`/`down`.
+4. **Brak kropek sesji i waluty na kafelku:** zgodnie z `Lcd.dc.html`, a funkcja `screen_watchlist_update_markets()` pozostawiona dla zgodności interfejsu.
+
