@@ -137,14 +137,14 @@ extern UiPalette g_pal;
 #define MAX_EARN_EVENTS     16       // upcoming earnings reports kept across watchlist + custom
 #define MAX_NEWS_ITEMS      6        // latest market news headlines kept in cache
 #define EARN_CUSTOM_MAX     8        // extra user-configured earnings symbols
-#define PORT_MAX            8        // portfolio P&L positions
+#define PORT_MAX            12       // portfolio P&L positions (up to 2 pages x 6 rows on Standard LCD)
 #define DATA_QUEUE_SIZE     40
 
 #define TASK_DATA_STACK     16384
 #define TASK_WIFI_STACK     4096
 
-// bumped on screen-layout or AppSettings changes - v20..v24 -> v25 migrates cleanly
-#define FIRMWARE_NVS_VER    25
+// bumped on screen-layout or AppSettings changes - v20..v25 -> v26 migrates cleanly
+#define FIRMWARE_NVS_VER    26
 
 #define DBG true
 

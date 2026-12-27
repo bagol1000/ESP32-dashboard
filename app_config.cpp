@@ -562,11 +562,13 @@ void app_config_init() {
     const size_t  len = s_prefs.getBytes("cfg", &stored, sizeof(stored));
     s_prefs.end();
 
-    const size_t v20_size = offsetof(AppSettings, ui_style);
-    const size_t v21_size = offsetof(AppSettings, night_enabled);
-    const size_t v22_size = offsetof(AppSettings, vix_jitter);
-    const size_t v23_size = offsetof(AppSettings, screen_dwell);
-    const size_t v24_size = offsetof(AppSettings, active_mask_hi);
+    const size_t v20_size     = offsetof(AppSettings, ui_style);
+    const size_t v21_size     = offsetof(AppSettings, night_enabled);
+    const size_t v22_size     = offsetof(AppSettings, vix_jitter);
+    const size_t v23_size     = offsetof(AppSettings, screen_dwell);
+    const size_t v24_size     = offsetof(AppSettings, active_mask_hi);
+    const size_t v25_news_ofs = offsetof(AppSettings, port) + 8 * sizeof(PortfolioPos);
+    const size_t v25_min_size = v25_news_ofs + 2;
     if (ver == FIRMWARE_NVS_VER && len == sizeof(stored) && validate(stored, NULL, 0)) {
         s_cfg = stored;
         if (DBG) Serial.printf("[Config] Loaded: bright=%d rot=%ds interval=%s wl=%d mode=%s style=%s night=%d\n",
@@ -578,24 +580,35 @@ void app_config_init() {
                (ver == 21 && len >= v21_size && len <= sizeof(stored)) ||
                (ver == 22 && len >= v22_size && len <= sizeof(stored)) ||
                (ver == 23 && len >= v23_size && len <= sizeof(stored)) ||
-               (ver == 24 && len >= v24_size && len <= sizeof(stored))) {
-        if (ver == 20) stored.ui_style = UI_STYLE_STANDARD;
-        if (ver <= 21) {
-            stored.night_enabled   = 0;
-            stored.night_start_min = 22 * 60 + 30;
-            stored.night_end_min   = 7 * 60;
-            stored.night_behavior  = NIGHT_AMBIENT;
-            stored.night_dim_pct   = 15;
-            stored.night_sym_count = 2;
-            strcpy(stored.night_syms[0], "BTC");
-            strcpy(stored.night_syms[1], "NVDA");
+               (ver == 24 && len >= v24_size && len <= sizeof(stored)) ||
+               (ver == 25 && len >= v25_min_size && len <= sizeof(stored))) {
+        if (ver == 25) {
+            // Preserve v25 news_cats/news_count stored right after port[8], then zero new slots port[8..11]
+            const uint8_t* raw = (const uint8_t*)&stored;
+            const uint8_t old_news_cats  = raw[v25_news_ofs];
+            const uint8_t old_news_count = raw[v25_news_ofs + 1];
+            for (int i = 8; i < PORT_MAX; i++) memset(&stored.port[i], 0, sizeof(PortfolioPos));
+            stored.news_cats  = old_news_cats;
+            stored.news_count = old_news_count;
+        } else {
+            if (ver == 20) stored.ui_style = UI_STYLE_STANDARD;
+            if (ver <= 21) {
+                stored.night_enabled   = 0;
+                stored.night_start_min = 22 * 60 + 30;
+                stored.night_end_min   = 7 * 60;
+                stored.night_behavior  = NIGHT_AMBIENT;
+                stored.night_dim_pct   = 15;
+                stored.night_sym_count = 2;
+                strcpy(stored.night_syms[0], "BTC");
+                strcpy(stored.night_syms[1], "NVDA");
+            }
+            if (ver <= 22) stored.vix_jitter = 1;
+            if (ver <= 23) {
+                set_v24_defaults(stored);
+                stored.active_mask |= (uint8_t)(1U << SCR_PULSE);
+            }
+            set_v25_defaults(stored);
         }
-        if (ver <= 22) stored.vix_jitter = 1;
-        if (ver <= 23) {
-            set_v24_defaults(stored);
-            stored.active_mask |= (uint8_t)(1U << SCR_PULSE);
-        }
-        set_v25_defaults(stored);
         if (validate(stored, NULL, 0)) {
             s_cfg = stored;
             save(s_cfg, false);

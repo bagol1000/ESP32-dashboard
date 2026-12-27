@@ -67,7 +67,8 @@ Wszystkie 9 ekranów używają pełnej szerokości `820 × 306` (`y = 0..305`) n
 7. **Earnings (`screen_earnings.cpp`):**
    - Do 5 wierszy w `306 px` (`32 px` SemiBold), polskie dni względne (`dziś` / `jutro` w `COL_ACCENT`, `za N dni`), sesja (`BMO`/`AMC`), formaty EPS i REV po polsku oraz polski stan pusty (`Bez raportów przez N dni`).
 8. **Portfel (`screen_portfolio.cpp`):**
-   - Lewa kolumna `330 px` (`Portfel`, łączna wartość `$`, łączny P/L `$` i `%`, dolna linia `Dziś +$...`), prawa kolumna `438 px` obsługuje do **8 pozycji** (zgodnie z limitem firmware) z adaptacyjną wysokością wiersza i fontem (`1–4` poz.: `32 px` / `72 px`; `5–6` poz.: `28 px` / `58–48 px`; `7–8` poz.: `24 px` / `41–36 px`).
+   - Lewa kolumna `330 px` (`Portfel`, łączna wartość `$`, łączny P/L `$` i `%`, dolna linia `Dziś +$...`) zawsze sumuje wszystkie pozycje (do **12 pozycji**, `PORT_MAX = 12`, migracja NVS `v25 → v26`).
+   - Prawa kolumna `438 px`: dla `1–6` pozycji jedna strona (`1–4` poz.: `32 px` / `72 px`; `5–6` poz.: `28 px` / `58–48 px`); dla `7–12` pozycji automatyczne stronicowanie **2 strony po max 6 pozycji** (`28 px` / `46 px`, zmiana strony w połowie czasu ekranu + subtelny 2-paskowy wskaźnik strony u dołu listy).
    - Zachowano istniejącą matematykę i sortowanie firmware'u (bez zmyślania przeliczeń FX).
 9. **News (`screen_news.cpp`):**
    - 3 lub 4 wiersze (`32 px` lub `28 px`), po lewej polski czas (`4 min`, `1 h`, `teraz`) w `COL_ACCENT`, po prawej nagłówek zawijany do 2 linii (`LV_LABEL_LONG_DOT`, zwężony odstęp między liniami `text_line_space = -5/-3`, żeby 4 wiersze po 2 linie pewnie mieściły się w `306 px`).

@@ -1530,6 +1530,8 @@ static void ui_consumer_task(void* p) {
                     } else if (g_current_scr == SCR_MOVERS) {
                         screen_movers_on_enter();
                         schedule_rgb_resync(650);
+                    } else if (g_current_scr == SCR_PORTFOLIO) {
+                        screen_portfolio_on_enter();
                     }
                 }
             }
@@ -1599,6 +1601,17 @@ static void ui_consumer_task(void* p) {
                         ui_header_status_tick();
                     }
                     ui_header_set_progress(pct);
+                    if (g_current_scr == SCR_PORTFOLIO && g_ui_cfg.port_count > PORT_PAGE_SIZE &&
+                        !any_overlay_active() && !s_night_ambient_shown && !s_standby) {
+                        const unsigned long half_ms = (rot_ms >= 4000UL) ? (rot_ms / 2UL) : 5000UL;
+                        int want_page = 0;
+                        if (rot_active) {
+                            want_page = ((now - s_last_rotate) >= half_ms) ? 1 : 0;
+                        } else if (!s_remote_paused) {
+                            want_page = (int)(((now - s_last_rotate) / half_ms) % 2UL);
+                        }
+                        screen_portfolio_set_page(want_page);
+                    }
                 }
 
                 sync_night_mode(now, false);
