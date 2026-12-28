@@ -24,6 +24,13 @@ extern const lv_font_t it_sb_108_num;  // 108 px SB digits + $%+,-.−— (VIX, 
 extern const lv_font_t it_b_154_num;   // 154 px B  digits + %+,-.−   (Alert %)
 extern const lv_font_t it_b_168_num;   // 168 px B  0-9 :             (Night Clock, Macro Alert)
 extern const lv_font_t it_sb_196_num;  // 196 px SB 0-9 :             (Pomodoro)
+// PC Monitor dedicated Inter Tight tabular fonts (pc-monitor-820x320.html)
+extern const lv_font_t pc_sb_18;       // 18 px 600 ASCII + ° ↑ ↓
+extern const lv_font_t pc_eb_18;       // 18 px 800 ASCII + ° ↑ ↓
+extern const lv_font_t pc_eb_24;       // 24 px 800 ASCII + ° ↑ ↓
+extern const lv_font_t pc_eb_28;       // 28 px 800 ASCII + ° ↑ ↓
+extern const lv_font_t pc_eb_40;       // 40 px 800 ASCII + ° ↑ ↓
+extern const lv_font_t pc_eb_60;       // 60 px 800 0-9 -
 #ifdef __cplusplus
 }
 #endif
