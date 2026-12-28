@@ -131,7 +131,8 @@ Sprawdź po kolei:
 
 ### Jak usunąć parowanie PIN lub przywrócić ustawienia fabryczne?
 - **Usunięcie samego parowania PIN:** w sparowanej aplikacji wejdź w **Sprzęt → Ustawienia urządzenia → Parowanie kodem PIN** i wybierz **„Usuń parowanie”**. Urządzenie będzie można wtedy sparować z nowym telefonem.
-- **Przywrócenie ustawień fabrycznych:** otwórz **Sprzęt → Zaawansowane → Konserwacja → Reset fabryczny** i potwierdź wybór. Spowoduje to wyczyszczenie ustawień, zapomnienie sieci Wi-Fi oraz usunięcie parowania PIN. Po ponownym uruchomieniu Finboard wystartuje w trybie pierwszej konfiguracji (`Finboard-XXXX`).
+- **Przywrócenie ustawień fabrycznych z aplikacji:** otwórz **Sprzęt → Zaawansowane → Konserwacja → Reset fabryczny** i potwierdź wybór. Spowoduje to zapomnienie sieci Wi-Fi oraz usunięcie parowania PIN, po czym Finboard uruchomi się ponownie w trybie pierwszej konfiguracji (`Finboard-XXXX`).
+- **Gdy nie masz dostępu do sparowanego telefonu (reset przyciskiem na urządzeniu):** przytrzymaj przycisk **`BOOT`** na obudowie/płytce przez **8 sekund**. Po 1,5 sekundy na ekranie pojawi się czerwony ekran z odliczaniem — jeśli puścisz przycisk wcześniej, reset zostanie anulowany. Po pełnych 8 sekundach Finboard wyczyści zapisane Wi-Fi oraz kod PIN i uruchomi się ponownie gotowy do konfiguracji.
 
 ### Dlaczego ceny akcji nie zmieniają się wieczorem, w nocy lub w weekend?
 Giełdy akcji (np. rynek amerykański i GPW w Warszawie) działają wyłącznie w określonych godzinach w dni robocze. Poza sesją oraz w dni świąteczne Finboard wyświetla ostatnią cenę zamknięcia z zakończonej sesji. Natomiast **kryptowaluty** są notowane 24 godziny na dobę, 7 dni w tygodniu — ich ceny odświeżają się bez przerwy. Jeśli chcesz, aby poza godzinami sesji giełdowej urządzenie automatycznie pomijało ekrany z akcjami (*Liderzy dnia*, *Heatmapa*), włącz funkcję **Smart Skip** w zakładce **Ekrany**.

@@ -22,6 +22,7 @@ void ui_overlay_show_macro_alert(const char* title, const char* countdown, const
 void ui_overlay_show_pairing(const char* pin6, uint32_t duration_sec);
 void ui_overlay_show_wifi_setup(const char* ap_ssid);
 void ui_overlay_show_ota(const char* phase_text, uint8_t pct);
+void ui_overlay_show_factory_reset(uint8_t remain_sec, uint8_t pct);
 void ui_overlay_clear();
 bool     ui_overlay_is_active();
 uint32_t ui_overlay_remaining_sec();

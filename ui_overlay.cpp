@@ -22,7 +22,8 @@ enum OverlayMode : uint8_t {
     OVL_MACRO_ALERT = 4,
     OVL_PAIRING     = 5,
     OVL_WIFI_SETUP  = 6,
-    OVL_OTA         = 7
+    OVL_OTA         = 7,
+    OVL_RESET       = 8
 };
 
 static const lv_coord_t PROG_H = 12;
@@ -756,6 +757,47 @@ void ui_overlay_show_ota(const char* phase_text, uint8_t pct) {
     lv_obj_add_flag(s_sys_sub2, LV_OBJ_FLAG_HIDDEN);
 
     set_bottom_progress(true, COL_LINE, COL_UP, pct, 100);
+    std_chrome_set_prog_visible(false);
+    lv_obj_clear_flag(s_root, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(s_root);
+}
+
+void ui_overlay_show_factory_reset(uint8_t remain_sec, uint8_t pct) {
+    if (!s_root) ui_overlay_init();
+    if (pct > 100) pct = 100;
+
+    s_mode          = OVL_RESET;
+    s_total_sec     = 0;
+    s_rem_sec       = 0;
+    s_running       = false;
+    s_last_tick_ms  = millis();
+    s_last_clk_min  = -1;
+    s_mal_countdown = false;
+
+    ui_set_bg_color_safe(s_root, COL_BG);
+    show_only_pane(s_pane_sys);
+
+    set_top_bar("Reset fabryczny",
+                remain_sec > 0 ? "Pu\xC5\x9B\xC4\x87 przycisk, aby anulowa\xC4\x87" : "Restart urz\xC4\x85" "dzenia...",
+                COL_MUTE, STD_FONT_28, 40, 22);
+
+    char tbuf[16];
+    if (remain_sec > 0) snprintf(tbuf, sizeof(tbuf), "%u s", (unsigned)remain_sec);
+    else                strcpy(tbuf, "OK");
+    lv_obj_set_style_text_font(s_sys_big, STD_FONT_84N, 0);
+    ui_set_color_safe(s_sys_big, COL_DOWN);
+    ui_label_set_text_safe(s_sys_big, tbuf);
+    lv_obj_clear_flag(s_sys_big, LV_OBJ_FLAG_HIDDEN);
+
+    ui_set_color_safe(s_sys_sub1, COL_TEXT);
+    ui_label_set_text_safe(s_sys_sub1,
+        remain_sec > 0
+            ? "Trzymaj BOOT — wyczy\xC5\x9B" "ci Wi-Fi i kod PIN"
+            : "Czyszczenie Wi-Fi i parowania PIN...");
+    lv_obj_clear_flag(s_sys_sub1, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_sys_sub2, LV_OBJ_FLAG_HIDDEN);
+
+    set_bottom_progress(true, COL_LINE, COL_DOWN, pct, 100);
     std_chrome_set_prog_visible(false);
     lv_obj_clear_flag(s_root, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(s_root);

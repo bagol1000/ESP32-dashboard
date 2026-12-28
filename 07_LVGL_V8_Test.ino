@@ -1721,6 +1721,45 @@ static void ui_consumer_task(void* p) {
                 }
             }
 
+            // ---- physical BOOT button (GPIO 0) 8-second factory reset ----
+            static unsigned long s_boot_down_ms = 0;
+            static bool          s_boot_ovl     = false;
+            static const unsigned long BOOT_SHOW_MS  = 1500UL;
+            static const unsigned long BOOT_RESET_MS = 8000UL;
+            if (!ota_manager_is_active()) {
+                if (digitalRead(0) == LOW) {
+                    if (s_boot_down_ms == 0) s_boot_down_ms = now;
+                    const unsigned long held = now - s_boot_down_ms;
+                    if (held >= BOOT_SHOW_MS) {
+                        if (!s_boot_ovl && (s_standby || s_night_off_active)) {
+                            setUpduty(0xFF - app_config_get_brightness());
+                        }
+                        if (held >= BOOT_RESET_MS) {
+                            ui_overlay_show_factory_reset(0, 100);
+                            s_boot_ovl = true;
+                            example_lvgl_unlock();
+                            Serial.println("[BOOT] 8 s hold -> factory reset Wi-Fi & PIN");
+                            vTaskDelay(pdMS_TO_TICKS(250));
+                            net_config_factory_reset(true);
+                            vTaskDelay(pdMS_TO_TICKS(300));
+                            ESP.restart();
+                            continue;
+                        }
+                        const uint8_t rem = (uint8_t)((BOOT_RESET_MS - held + 999UL) / 1000UL);
+                        const uint8_t pct = (uint8_t)(((held - BOOT_SHOW_MS) * 100UL) / (BOOT_RESET_MS - BOOT_SHOW_MS));
+                        ui_overlay_show_factory_reset(rem, pct);
+                        s_boot_ovl = true;
+                    }
+                } else {
+                    if (s_boot_ovl) {
+                        s_boot_ovl = false;
+                        ui_overlay_clear();
+                        if (s_standby || s_night_off_active) setUpduty(LCD_PWM_MODE_255);
+                    }
+                    s_boot_down_ms = 0;
+                }
+            }
+
             static unsigned long s_diag = 0;
             if (now - s_diag >= 10000) {
                 unsigned long frames = 0, busy = 0;
@@ -1796,6 +1835,9 @@ void setup() {
     Serial.flush();
     lvgl_port_set_rotation(boot_cfg.orientation);
     lvgl_port_init();
+    // Release GPIO 0 from one-time ST7701 3-wire SPI CS output to INPUT_PULLUP so the
+    // physical BOOT button can trigger an 8 s factory reset safely (pull-up keeps CS HIGH).
+    pinMode(0, INPUT_PULLUP);
     ota_manager_init();          // confirm OTA image valid (cancels bootloader rollback)
     Serial.printf("[Setup] LVGL started, heap=%dKB psram=%dKB\n", ESP.getFreeHeap() / 1024, ESP.getFreePsram() / 1024);
 
