@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <cmath>
 #include <cstring>
 #include <cstdio>
 #include "runtime_state.h"
@@ -11,12 +12,41 @@ static OverlayCmd        s_ovl_cmd;
 static bool              s_ovl_pending = false;
 static volatile bool     s_refresh_req = false;
 static volatile bool     s_standby_cleared = false;
+static PcTelemetryState  s_pc;
+
+static void pc_reset_sample(PcTelemetrySample& p) {
+    memset(&p, 0, sizeof(p));
+    p.cpu_load      = NAN;
+    p.cpu_temp      = NAN;
+    p.cpu_ghz       = NAN;
+    p.gpu_load      = NAN;
+    p.gpu_temp      = NAN;
+    p.vram_used_gb  = NAN;
+    p.vram_total_gb = NAN;
+    p.ram_used_gb   = NAN;
+    p.ram_total_gb  = NAN;
+    p.ram_pct       = NAN;
+    p.net_down_mbs  = NAN;
+    p.net_up_mbs    = NAN;
+    p.ping_ms       = NAN;
+}
+
+static void push_ring(float* buf, uint8_t& count, uint8_t cap, float val) {
+    if (count < cap) {
+        buf[count++] = val;
+    } else {
+        memmove(buf, buf + 1, (size_t)(cap - 1) * sizeof(float));
+        buf[cap - 1] = val;
+    }
+}
 
 void runtime_state_init() {
     if (!s_mux) s_mux = xSemaphoreCreateMutex();
     if (!s_cmd_q) s_cmd_q = xQueueCreate(8, sizeof(ControlCmd));
     memset(&s_st, 0, sizeof(s_st));
     memset(&s_ovl_cmd, 0, sizeof(s_ovl_cmd));
+    memset(&s_pc, 0, sizeof(s_pc));
+    pc_reset_sample(s_pc.cur);
     s_ovl_pending        = false;
     s_st.pinned_screen   = -1;
     s_st.brightness_live = app_config_get_brightness();
@@ -191,6 +221,58 @@ void runtime_get_status(RuntimeStatus& out) {
     xSemaphoreTake(s_mux, portMAX_DELAY);
     out = s_st;
     xSemaphoreGive(s_mux);
+}
+
+uint32_t runtime_set_pc_telemetry(const PcTelemetrySample& sample, unsigned long now_ms) {
+    if (!s_mux) return 0;
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    // Reset stale sparklines if PC was offline for > 15 s
+    if (s_pc.has_data && (now_ms - s_pc.last_rx_ms) > 15000UL) {
+        s_pc.cpu_hist_n = 0;
+        s_pc.gpu_hist_n = 0;
+        s_pc.net_hist_n = 0;
+    }
+    s_pc.cur        = sample;
+    s_pc.has_data   = true;
+    s_pc.last_rx_ms = now_ms;
+    s_pc.seq++;
+    push_ring(s_pc.cpu_hist, s_pc.cpu_hist_n, PC_HIST_LEN, sample.cpu_load);
+    push_ring(s_pc.gpu_hist, s_pc.gpu_hist_n, PC_HIST_LEN, sample.gpu_load);
+    uint8_t dn_n = s_pc.net_hist_n;
+    uint8_t up_n = s_pc.net_hist_n;
+    push_ring(s_pc.net_dn_hist, dn_n, PC_NET_BARS, sample.net_down_mbs);
+    push_ring(s_pc.net_up_hist, up_n, PC_NET_BARS, sample.net_up_mbs);
+    s_pc.net_hist_n = dn_n;
+    const uint32_t seq = s_pc.seq;
+    xSemaphoreGive(s_mux);
+    return seq;
+}
+
+void runtime_get_pc_telemetry(PcTelemetryState& out) {
+    if (!s_mux) {
+        memset(&out, 0, sizeof(out));
+        pc_reset_sample(out.cur);
+        return;
+    }
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    out = s_pc;
+    xSemaphoreGive(s_mux);
+}
+
+uint32_t runtime_pc_telemetry_seq() {
+    if (!s_mux) return 0;
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    const uint32_t seq = s_pc.seq;
+    xSemaphoreGive(s_mux);
+    return seq;
+}
+
+bool runtime_pc_is_online(unsigned long now_ms) {
+    if (!s_mux) return false;
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    const bool on = s_pc.has_data && ((now_ms - s_pc.last_rx_ms) < PC_OFFLINE_MS);
+    xSemaphoreGive(s_mux);
+    return on;
 }
 
 const char* fetch_result_name(FetchResult fr) {

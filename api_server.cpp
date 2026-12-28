@@ -245,6 +245,9 @@ static void config_to_json(const AppSettings& c, JsonDocument& doc) {
     clk["format_12h"] = c.time_fmt_12h != 0;
     doc["device_name"] = c.device_name;
 
+    JsonObject pcm = doc["pc_monitor"].to<JsonObject>();
+    pcm["name"] = c.pc_name;
+
     JsonArray wl = doc["watchlist"].to<JsonArray>();
     for (int i = 0; i < c.wl_count; i++) {
         JsonObject e = wl.add<JsonObject>();
@@ -657,6 +660,15 @@ static const char* json_to_config(JsonDocument& doc, AppSettings& c) {
         strncpy(c.device_name, dn, sizeof(c.device_name) - 1);
         c.device_name[sizeof(c.device_name) - 1] = '\0';
     }
+    if (!doc["pc_monitor"].isNull()) {
+        JsonObject pcm = doc["pc_monitor"];
+        if (pcm.isNull()) return "pc_monitor must be an object";
+        if (!pcm["name"].isNull()) {
+            const char* pn = pcm["name"] | "";
+            strncpy(c.pc_name, pn, sizeof(c.pc_name) - 1);
+            c.pc_name[sizeof(c.pc_name) - 1] = '\0';
+        }
+    }
     return NULL;
 }
 
@@ -752,6 +764,7 @@ static void handle_status() {
     doc["header_status"]       = st.header_status;
     doc["wifi_connected"]      = st.wifi_connected;
     doc["rssi"]                = WiFi.RSSI();
+    doc["pc_online"]           = runtime_pc_is_online(now);
     doc["generation"]          = app_config_generation();
 
     JsonObject loading = doc["loading"].to<JsonObject>();
@@ -1120,6 +1133,112 @@ static void handle_ota_start() {
     send_json(200, doc);
 }
 
+static float opt_float(JsonVariant v) {
+    if (v.isNull()) return NAN;
+    if (v.is<float>() || v.is<double>() || v.is<int>() || v.is<long>()) {
+        const float f = v.as<float>();
+        return isfinite(f) ? f : NAN;
+    }
+    return NAN;
+}
+
+static void put_opt_float(JsonObject obj, const char* key, float v) {
+    if (isfinite(v)) obj[key] = v;
+    else             obj[key] = nullptr;
+}
+
+static void handle_post_pc() {
+    if (!authorized()) return;
+    if (!s_server.hasArg("plain")) { send_error(400, "missing JSON body"); return; }
+
+    JsonDocument in(&s_api_alloc);
+    if (deserializeJson(in, s_server.arg("plain"))) { send_error(400, "invalid JSON"); return; }
+    if (!in.is<JsonObject>()) { send_error(400, "body must be a JSON object"); return; }
+
+    PcTelemetrySample s;
+    memset(&s, 0, sizeof(s));
+    const char* pn = in["pc_name"] | (in["name"] | "");
+    const char* cn = in["cpu_name"] | "";
+    const char* gn = in["gpu_name"] | "";
+    strncpy(s.pc_name,  pn, sizeof(s.pc_name) - 1);
+    strncpy(s.cpu_name, cn, sizeof(s.cpu_name) - 1);
+    strncpy(s.gpu_name, gn, sizeof(s.gpu_name) - 1);
+
+    s.cpu_load      = opt_float(in["cpu_load"]);
+    s.cpu_temp      = opt_float(in["cpu_temp"]);
+    s.cpu_ghz       = opt_float(in["cpu_ghz"]);
+    s.gpu_load      = opt_float(in["gpu_load"]);
+    s.gpu_temp      = opt_float(in["gpu_temp"]);
+    s.vram_used_gb  = opt_float(in["vram_used_gb"]);
+    s.vram_total_gb = opt_float(in["vram_total_gb"]);
+    s.ram_used_gb   = opt_float(in["ram_used_gb"]);
+    s.ram_total_gb  = opt_float(in["ram_total_gb"]);
+    s.ram_pct       = opt_float(in["ram_pct"]);
+    s.net_down_mbs  = opt_float(in["net_down_mbs"]);
+    s.net_up_mbs    = opt_float(in["net_up_mbs"]);
+    s.ping_ms       = opt_float(in["ping_ms"]);
+
+    const uint32_t seq = runtime_set_pc_telemetry(s, millis());
+    JsonDocument doc(&s_api_alloc);
+    doc["ok"]  = true;
+    doc["seq"] = seq;
+    send_json(200, doc);
+}
+
+static void handle_get_pc() {
+    if (!authorized()) return;
+    PcTelemetryState* st = (PcTelemetryState*)heap_caps_malloc(sizeof(PcTelemetryState),
+                                                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!st) { send_error(503, "out of memory"); return; }
+    runtime_get_pc_telemetry(*st);
+    const unsigned long now = millis();
+    const bool online = st->has_data && ((now - st->last_rx_ms) < PC_OFFLINE_MS);
+
+    JsonDocument doc(&s_api_alloc);
+    doc["online"]   = online;
+    doc["has_data"] = st->has_data;
+    doc["age_ms"]   = st->has_data ? (uint32_t)(now - st->last_rx_ms) : 0U;
+    doc["seq"]      = st->seq;
+    doc["pc_name"]  = st->cur.pc_name;
+    doc["cpu_name"] = st->cur.cpu_name;
+    doc["gpu_name"] = st->cur.gpu_name;
+
+    JsonObject root = doc.as<JsonObject>();
+    put_opt_float(root, "cpu_load",      st->cur.cpu_load);
+    put_opt_float(root, "cpu_temp",      st->cur.cpu_temp);
+    put_opt_float(root, "cpu_ghz",       st->cur.cpu_ghz);
+    put_opt_float(root, "gpu_load",      st->cur.gpu_load);
+    put_opt_float(root, "gpu_temp",      st->cur.gpu_temp);
+    put_opt_float(root, "vram_used_gb",  st->cur.vram_used_gb);
+    put_opt_float(root, "vram_total_gb", st->cur.vram_total_gb);
+    put_opt_float(root, "ram_used_gb",   st->cur.ram_used_gb);
+    put_opt_float(root, "ram_total_gb",  st->cur.ram_total_gb);
+    put_opt_float(root, "ram_pct",       st->cur.ram_pct);
+    put_opt_float(root, "net_down_mbs",  st->cur.net_down_mbs);
+    put_opt_float(root, "net_up_mbs",    st->cur.net_up_mbs);
+    put_opt_float(root, "ping_ms",       st->cur.ping_ms);
+
+    JsonArray ch = doc["cpu_hist"].to<JsonArray>();
+    for (int i = 0; i < st->cpu_hist_n && i < PC_HIST_LEN; i++) {
+        if (isfinite(st->cpu_hist[i])) ch.add(st->cpu_hist[i]); else ch.add(nullptr);
+    }
+    JsonArray gh = doc["gpu_hist"].to<JsonArray>();
+    for (int i = 0; i < st->gpu_hist_n && i < PC_HIST_LEN; i++) {
+        if (isfinite(st->gpu_hist[i])) gh.add(st->gpu_hist[i]); else gh.add(nullptr);
+    }
+    JsonArray dh = doc["net_dn_hist"].to<JsonArray>();
+    for (int i = 0; i < st->net_hist_n && i < PC_NET_BARS; i++) {
+        if (isfinite(st->net_dn_hist[i])) dh.add(st->net_dn_hist[i]); else dh.add(nullptr);
+    }
+    JsonArray uh = doc["net_up_hist"].to<JsonArray>();
+    for (int i = 0; i < st->net_hist_n && i < PC_NET_BARS; i++) {
+        if (isfinite(st->net_up_hist[i])) uh.add(st->net_up_hist[i]); else uh.add(nullptr);
+    }
+
+    free(st);
+    send_json(200, doc);
+}
+
 static void handle_factory_reset() {
     if (!authorized()) return;
     net_config_factory_reset(true);
@@ -1196,6 +1315,8 @@ static void task_api(void* p) {
     s_server.on("/api/v1/ota/status",     HTTP_GET,  handle_ota_status);
     s_server.on("/api/v1/ota/check",      HTTP_POST, handle_ota_check);
     s_server.on("/api/v1/ota/start",      HTTP_POST, handle_ota_start);
+    s_server.on("/api/v1/pc",             HTTP_POST, handle_post_pc);
+    s_server.on("/api/v1/pc",             HTTP_GET,  handle_get_pc);
     s_server.on("/api/v1/factory_reset",  HTTP_POST, handle_factory_reset);
     s_server.onNotFound(handle_not_found);
     s_server.begin();

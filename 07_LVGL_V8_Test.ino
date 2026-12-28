@@ -34,6 +34,7 @@
 #include "screen_earnings.h"
 #include "screen_portfolio.h"
 #include "screen_news.h"
+#include "screen_pc_monitor.h"
 
 // ---- UI-task state (only touched by ui_consumer_task, or by setup() before it starts) ----
 
@@ -64,6 +65,9 @@ static EarnLoadState s_earn_state = EARN_ST_LOADING;
 static NewsItem      s_news[MAX_NEWS_ITEMS];
 static int           s_news_count = 0;
 static NewsLoadState s_news_state = NEWS_ST_LOADING;
+
+static PcTelemetryState s_pc_tmp;
+static uint32_t         s_pc_last_seq = 0;
 
 static bool          s_wifi_on = false;
 static char          s_hdr_status_txt[24] = "LOADING";
@@ -278,6 +282,11 @@ static void sync_standard_screen(ScreenIndex scr) {
         case SCR_NEWS:
             screen_news_update(s_news, s_news_count, g_ui_cfg.news_count, s_news_state);
             break;
+        case SCR_PC_MONITOR:
+            runtime_get_pc_telemetry(s_pc_tmp);
+            s_pc_last_seq = s_pc_tmp.seq;
+            screen_pc_monitor_update(s_pc_tmp, g_ui_cfg.pc_name, g_ui_cfg.time_fmt_12h != 0, millis());
+            break;
         default: break;
     }
 }
@@ -343,6 +352,9 @@ static bool should_smart_skip(ScreenIndex scr) {
     }
     if (scr == SCR_CALENDAR && (f & SKIP_FLAG_EMPTY_CALENDAR)) {
         if (s_cal_state != CAL_LOADING && cal_upcoming_today_count(now) == 0) return true;
+    }
+    if (scr == SCR_PC_MONITOR && !runtime_pc_is_online(millis())) {
+        return true;
     }
     if (f & SKIP_FLAG_STALE_DATA) {
         if (scr == SCR_CHART && valid_series_count() == 0) return true;
@@ -1529,6 +1541,7 @@ static void ui_consumer_task(void* p) {
                         s_last_rotate = now;
                     }
                 } else if (!s_night_ambient_shown) {
+                    if (ui_poster_is_active()) leave_poster_to_standard();
                     sync_standard_screen(g_current_scr);
                     schedule_rgb_resync(500);
                     s_enter_anim = true;
@@ -1615,6 +1628,12 @@ static void ui_consumer_task(void* p) {
                         ui_header_status_tick();
                     }
                     ui_header_set_progress(pct);
+                    if (g_current_scr == SCR_PC_MONITOR && !any_overlay_active() &&
+                        !s_night_ambient_shown && !s_standby) {
+                        runtime_get_pc_telemetry(s_pc_tmp);
+                        s_pc_last_seq = s_pc_tmp.seq;
+                        screen_pc_monitor_update(s_pc_tmp, g_ui_cfg.pc_name, g_ui_cfg.time_fmt_12h != 0, now);
+                    }
                     if (g_current_scr == SCR_PORTFOLIO && g_ui_cfg.port_count > PORT_PAGE_SIZE &&
                         !any_overlay_active() && !s_night_ambient_shown && !s_standby) {
                         const unsigned long half_ms = (rot_ms >= 4000UL) ? (rot_ms / 2UL) : 5000UL;
@@ -1718,6 +1737,17 @@ static void ui_consumer_task(void* p) {
                         // Single enabled screen in poster mode: restart progress cycle cleanly
                         show_poster_current(now, true);
                     }
+                }
+            }
+
+            // Fast live update when PC Monitor telemetry arrives (~1 Hz)
+            if (g_current_scr == SCR_PC_MONITOR && !ui_poster_is_active() &&
+                !any_overlay_active() && !s_night_ambient_shown && !s_standby) {
+                const uint32_t pseq = runtime_pc_telemetry_seq();
+                if (pseq != s_pc_last_seq) {
+                    runtime_get_pc_telemetry(s_pc_tmp);
+                    s_pc_last_seq = s_pc_tmp.seq;
+                    screen_pc_monitor_update(s_pc_tmp, g_ui_cfg.pc_name, g_ui_cfg.time_fmt_12h != 0, now);
                 }
             }
 
@@ -1856,18 +1886,20 @@ void setup() {
         ui_register_screen(SCR_CHART,     screen_chart_create());
         ui_register_screen(SCR_PULSE,     screen_pulse_create());
         ui_register_screen(SCR_EARNINGS,  screen_earnings_create());
-        ui_register_screen(SCR_PORTFOLIO, screen_portfolio_create());
-        ui_register_screen(SCR_NEWS,      screen_news_create());
+        ui_register_screen(SCR_PORTFOLIO,  screen_portfolio_create());
+        ui_register_screen(SCR_NEWS,       screen_news_create());
+        ui_register_screen(SCR_PC_MONITOR, screen_pc_monitor_create());
 
-        ui_set_screen_title(SCR_WATCHLIST, "WATCHLIST");
-        ui_set_screen_title(SCR_MACRO,     "MACRO");
-        ui_set_screen_title(SCR_CALENDAR,  "ECONOMIC CALENDAR");
-        ui_set_screen_title(SCR_MOVERS,    "NASDAQ MOVERS");
-        ui_set_screen_title(SCR_HEATMAP,   "NASDAQ HEATMAP");
-        ui_set_screen_title(SCR_PULSE,     "GLOBAL PULSE");
-        ui_set_screen_title(SCR_EARNINGS,  "EARNINGS CALENDAR");
-        ui_set_screen_title(SCR_PORTFOLIO, "PORTFOLIO P&L");
-        ui_set_screen_title(SCR_NEWS,      "MARKET NEWS");
+        ui_set_screen_title(SCR_WATCHLIST,  "WATCHLIST");
+        ui_set_screen_title(SCR_MACRO,      "MACRO");
+        ui_set_screen_title(SCR_CALENDAR,   "ECONOMIC CALENDAR");
+        ui_set_screen_title(SCR_MOVERS,     "NASDAQ MOVERS");
+        ui_set_screen_title(SCR_HEATMAP,    "NASDAQ HEATMAP");
+        ui_set_screen_title(SCR_PULSE,      "GLOBAL PULSE");
+        ui_set_screen_title(SCR_EARNINGS,   "EARNINGS CALENDAR");
+        ui_set_screen_title(SCR_PORTFOLIO,  "PORTFOLIO P&L");
+        ui_set_screen_title(SCR_NEWS,       "MARKET NEWS");
+        ui_set_screen_title(SCR_PC_MONITOR, "PC MONITOR");
         ui_set_screen_badge(SCR_CALENDAR,  "US \xC2\xB7 MED + HIGH", COL_YELLOW);
         chart_show(-1);   // placeholders + "WAITING FOR DATA"
 

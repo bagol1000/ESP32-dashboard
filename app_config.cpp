@@ -21,7 +21,7 @@ const char* const APP_CAL_ALERT_MODES[CAL_ALERT_MODE_COUNT] = {"highlight", "ove
 const char* const APP_WL_STYLES[WL_STYLE_COUNT]         = {"grid", "cards"};
 const char* const APP_WL_CHART_TYPES[WL_CHART_COUNT]    = {"sparkline", "candles"};
 const char* const APP_SCREEN_NAMES[SCR_COUNT]           = {
-    "watchlist", "macro", "calendar", "movers", "heatmap", "chart", "pulse", "earnings", "portfolio", "news"
+    "watchlist", "macro", "calendar", "movers", "heatmap", "chart", "pulse", "earnings", "portfolio", "news", "pc_monitor"
 };
 
 static const PulseMeta PULSE_TABLE[] = {
@@ -96,6 +96,12 @@ static void set_v27_defaults(AppSettings& c) {
     c.device_name[0] = '\0';
 }
 
+static void set_v28_defaults(AppSettings& c) {
+    c.active_mask_hi &= (uint8_t)~0x04U;   // SCR_PC_MONITOR disabled by default
+    c.pc_dwell_sec    = c.rotation_sec ? c.rotation_sec : 15;
+    c.pc_name[0]      = '\0';
+}
+
 void app_config_apply_tz(const AppSettings& c) {
     const char* tz = c.tz_posix[0] ? c.tz_posix : "CET-1CEST,M3.5.0,M10.5.0/3";
     setenv("TZ", tz, 1);
@@ -103,7 +109,7 @@ void app_config_apply_tz(const AppSettings& c) {
 }
 
 uint16_t app_config_active_mask(const AppSettings& c) {
-    return (uint16_t)c.active_mask | ((uint16_t)(c.active_mask_hi & 0x03U) << 8);
+    return (uint16_t)c.active_mask | ((uint16_t)(c.active_mask_hi & 0x07U) << 8);
 }
 
 bool app_config_screen_enabled(const AppSettings& c, ScreenIndex idx) {
@@ -126,15 +132,18 @@ void app_config_set_screen_enabled(AppSettings& c, ScreenIndex idx, bool on) {
 
 uint8_t app_config_screen_dwell(const AppSettings& c, ScreenIndex idx) {
     if (idx >= SCR_COUNT) return c.rotation_sec ? c.rotation_sec : 15;
-    uint8_t v = ((int)idx < 7) ? c.screen_dwell[(int)idx] : c.screen_dwell_v25[(int)idx - 7];
+    uint8_t v = ((int)idx < 7) ? c.screen_dwell[(int)idx]
+              : ((int)idx < 10) ? c.screen_dwell_v25[(int)idx - 7]
+              : c.pc_dwell_sec;
     if (v < 5) v = c.rotation_sec ? c.rotation_sec : 15;
     return v;
 }
 
 void app_config_set_screen_dwell(AppSettings& c, ScreenIndex idx, uint8_t sec) {
     if (idx >= SCR_COUNT) return;
-    if ((int)idx < 7) c.screen_dwell[(int)idx] = sec;
-    else              c.screen_dwell_v25[(int)idx - 7] = sec;
+    if ((int)idx < 7)       c.screen_dwell[(int)idx] = sec;
+    else if ((int)idx < 10) c.screen_dwell_v25[(int)idx - 7] = sec;
+    else                    c.pc_dwell_sec = sec;
 }
 
 // Base palettes matching Lcd.dc.html (all fills pre-mixed opaque RGB, no alpha blending)
@@ -292,6 +301,7 @@ static void set_defaults(AppSettings& c) {
     set_v24_defaults(c);
     set_v25_defaults(c);
     set_v27_defaults(c);
+    set_v28_defaults(c);
 
     static const char* const stocks[] = {"NVDA", "GOOG", "META", "AMZN", "TEM", "US100", "CDR.WA"};
     app_config_make_entry("BTC", true, c.wl[0]);
@@ -443,7 +453,7 @@ static bool validate(AppSettings& c, char* err, size_t sz) {
     c.vix_jitter = c.vix_jitter ? 1 : 0;
 
     for (int i = 0; i < SCR_COUNT; i++) {
-        uint8_t v = ((i < 7) ? c.screen_dwell[i] : c.screen_dwell_v25[i - 7]);
+        uint8_t v = ((i < 7) ? c.screen_dwell[i] : (i < 10 ? c.screen_dwell_v25[i - 7] : c.pc_dwell_sec));
         if (v == 0) v = c.rotation_sec;
         else if (v < 5) v = 5;
         else if (v > 120) v = 120;
@@ -504,6 +514,7 @@ static bool validate(AppSettings& c, char* err, size_t sz) {
     c.tz_iana[sizeof(c.tz_iana) - 1]       = '\0';
     c.tz_posix[sizeof(c.tz_posix) - 1]     = '\0';
     c.device_name[sizeof(c.device_name) - 1] = '\0';
+    c.pc_name[sizeof(c.pc_name) - 1]       = '\0';
     if (!c.tz_iana[0])  strncpy(c.tz_iana,  "Europe/Warsaw", sizeof(c.tz_iana) - 1);
     if (!c.tz_posix[0]) strncpy(c.tz_posix, "CET-1CEST,M3.5.0,M10.5.0/3", sizeof(c.tz_posix) - 1);
     c.time_fmt_12h = c.time_fmt_12h ? 1 : 0;
@@ -592,6 +603,7 @@ void app_config_init() {
     const size_t v25_news_ofs = offsetof(AppSettings, port) + 8 * sizeof(PortfolioPos);
     const size_t v25_min_size = v25_news_ofs + 2;
     const size_t v26_size     = offsetof(AppSettings, tz_iana);
+    const size_t v27_size     = offsetof(AppSettings, pc_dwell_sec);
     if (ver == FIRMWARE_NVS_VER && len == sizeof(stored) && validate(stored, NULL, 0)) {
         s_cfg = stored;
         if (DBG) Serial.printf("[Config] Loaded: bright=%d rot=%ds interval=%s wl=%d mode=%s style=%s night=%d tz=%s\n",
@@ -605,9 +617,13 @@ void app_config_init() {
                (ver == 23 && len >= v23_size && len <= sizeof(stored)) ||
                (ver == 24 && len >= v24_size && len <= sizeof(stored)) ||
                (ver == 25 && len >= v25_min_size && len <= sizeof(stored)) ||
-               (ver == 26 && len >= v26_size && len <= sizeof(stored))) {
-        if (ver == 26) {
+               (ver == 26 && len >= v26_size && len <= sizeof(stored)) ||
+               (ver == 27 && len >= v27_size && len <= sizeof(stored))) {
+        if (ver == 27) {
+            set_v28_defaults(stored);
+        } else if (ver == 26) {
             set_v27_defaults(stored);
+            set_v28_defaults(stored);
         } else if (ver == 25) {
             // Preserve v25 news_cats/news_count stored right after port[8], then zero new slots port[8..11]
             const uint8_t* raw = (const uint8_t*)&stored;
@@ -617,6 +633,7 @@ void app_config_init() {
             stored.news_cats  = old_news_cats;
             stored.news_count = old_news_count;
             set_v27_defaults(stored);
+            set_v28_defaults(stored);
         } else {
             if (ver == 20) stored.ui_style = UI_STYLE_STANDARD;
             if (ver <= 21) {
@@ -636,6 +653,7 @@ void app_config_init() {
             }
             set_v25_defaults(stored);
             set_v27_defaults(stored);
+            set_v28_defaults(stored);
         }
         if (validate(stored, NULL, 0)) {
             s_cfg = stored;

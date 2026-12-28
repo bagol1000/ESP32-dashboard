@@ -114,7 +114,7 @@ struct AppSettings {
     PriceAlertRule alerts[PRICE_ALERTS_MAX];
     char           pulse_slots[PULSE_SLOTS][10]; // Global Pulse IDs ("spx","ndx","wig20","gold","usdpln","us10y")
     // ---- v25: Pre-event macro alert, Earnings, Portfolio P&L, Market News ----
-    uint8_t        active_mask_hi;              // bits 0..1 for SCR_PORTFOLIO (8), SCR_NEWS (9)
+    uint8_t        active_mask_hi;              // bits 0..2 for SCR_PORTFOLIO (8), SCR_NEWS (9), SCR_PC_MONITOR (10)
     uint8_t        screen_dwell_v25[3];         // 5..120 s for SCR_EARNINGS (7), SCR_PORTFOLIO (8), SCR_NEWS (9)
     uint8_t        cal_alert_enabled;           // 0/1 pre-event macro data alert
     uint8_t        cal_alert_mode;              // CalAlertMode: highlight (0) or overlay (1)
@@ -132,6 +132,9 @@ struct AppSettings {
     char           tz_posix[48];                // e.g. "CET-1CEST,M3.5.0,M10.5.0/3"
     uint8_t        time_fmt_12h;                // 0 = 24h, 1 = 12h (AM/PM)
     char           device_name[24];             // friendly display name ("" -> "Finboard")
+    // ---- v28: PC Monitor screen (opt-in, default disabled) ----
+    uint8_t        pc_dwell_sec;                // 5..120 s dwell time for SCR_PC_MONITOR
+    char           pc_name[24];                 // optional rig display name ("" -> agent name / WORKSTATION)
 };
 
 // Apply configured POSIX timezone immediately via setenv("TZ") + tzset().

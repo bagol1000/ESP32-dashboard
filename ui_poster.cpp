@@ -246,7 +246,8 @@ int ui_poster_watchlist_visible_count() {
 }
 
 bool ui_poster_is_screen_supported(ScreenIndex idx) {
-    return idx < SCR_COUNT;
+    // PC Monitor uses its own standalone neon LVGL layout identically in both Standard and Poster styles.
+    return idx < SCR_COUNT && idx != SCR_PC_MONITOR;
 }
 
 bool ui_poster_is_active() {

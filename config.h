@@ -143,8 +143,8 @@ extern UiPalette g_pal;
 #define TASK_DATA_STACK     16384
 #define TASK_WIFI_STACK     4096
 
-// bumped on screen-layout or AppSettings changes - v20..v26 -> v27 migrates cleanly
-#define FIRMWARE_NVS_VER    27
+// bumped on screen-layout or AppSettings changes - v20..v27 -> v28 migrates cleanly
+#define FIRMWARE_NVS_VER    28
 
 // Default OTA manifest JSON URL (can be overridden in NVS or per /api/v1/ota/check call)
 #define OTA_DEFAULT_MANIFEST_URL ""
@@ -160,9 +160,10 @@ enum ScreenIndex {
     SCR_CHART     = 5,
     SCR_PULSE     = 6,
     SCR_EARNINGS  = 7,
-    SCR_PORTFOLIO = 8,
-    SCR_NEWS      = 9,
-    SCR_COUNT     = 10
+    SCR_PORTFOLIO  = 8,
+    SCR_NEWS       = 9,
+    SCR_PC_MONITOR = 10,
+    SCR_COUNT      = 11
 };
 
 #define PULSE_SLOTS         6

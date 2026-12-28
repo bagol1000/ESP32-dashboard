@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include "config.h"
 #include "app_config.h"
+#include "pc_monitor_data.h"
 
 // Thread-safe bridge between Core 0 (task_api, task_data) and Core 1 (ui_consumer_task).
 // Uses its own lightweight mutex and command queue so HTTP status/control requests never
@@ -108,6 +109,12 @@ void runtime_report_candles(int idx, const char* sym, bool ok);
 
 // Snapshot reader (used by GET /api/v1/status & POST /api/v1/control reply)
 void runtime_get_status(RuntimeStatus& out);
+
+// Live PC Monitor telemetry bridge (POST /api/v1/pc -> ui_consumer_task / GET /api/v1/pc)
+uint32_t runtime_set_pc_telemetry(const PcTelemetrySample& sample, unsigned long now_ms);
+void     runtime_get_pc_telemetry(PcTelemetryState& out);
+uint32_t runtime_pc_telemetry_seq();
+bool     runtime_pc_is_online(unsigned long now_ms);
 
 // Human-readable error token for JSON (NULL when FETCH_OK)
 const char* fetch_result_name(FetchResult fr);
