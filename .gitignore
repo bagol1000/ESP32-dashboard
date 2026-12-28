@@ -44,3 +44,6 @@ app/**/.tanstack/
 
 # Local reference images
 plytka_wymiary.png
+
+# Local PC Monitor agent config (contains board host / API token)
+tools/pc_monitor/config.json

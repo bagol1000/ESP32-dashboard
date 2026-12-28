@@ -1,0 +1,8 @@
+{
+  "host": "finboard.local",
+  "api_key": "",
+  "pc_name": "",
+  "ping_host": "1.1.1.1",
+  "interval_sec": 1.0,
+  "lhm_url": "http://127.0.0.1:8085/data.json"
+}
