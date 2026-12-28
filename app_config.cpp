@@ -423,7 +423,7 @@ static bool validate(AppSettings& c, char* err, size_t sz) {
     if (c.rotation_sec < 5 || c.rotation_sec > 120) return fail(err, sz, "rotation_sec must be 5..120");
     if (c.chart_dwell_sec < 2 || c.chart_dwell_sec > 60) return fail(err, sz, "chart.dwell_sec must be 2..60");
     c.auto_rotate = c.auto_rotate ? 1 : 0;
-    c.active_mask_hi &= 0x03U;
+    c.active_mask_hi &= 0x07U;
     if (app_config_active_mask(c) == 0) return fail(err, sz, "at least one screen must stay enabled");
     if (c.theme >= THEME_COUNT) return fail(err, sz, "unknown theme");
     c.light_mode = c.light_mode ? 1 : 0;
